@@ -171,33 +171,35 @@ const SF9CardSheet: React.FC<{
   const specializedRows = rows.filter((r) => r.group === "Specialized");
   const jhsRows = rows.filter((r) => r.group === "JHS");
 
+  const rowPy = isJHS ? "py-[4.5px]" : "py-[3px]";
+
   const renderGradeRow = (r: SF9SubjectGradeRow) => (
     <tr key={r.key} className="border-b border-black">
       <td
-        className={`py-[3px] px-1.5 border-r border-black leading-tight ${
+        className={`${rowPy} px-1.5 border-r border-black leading-tight ${
           r.isSubRow ? "pl-4 italic text-zinc-800" : "font-normal text-black"
         }`}
       >
         {r.label}
       </td>
-      <td className="py-[3px] px-1 text-center border-r border-black tabular-nums">
+      <td className={`${rowPy} px-1 text-center border-r border-black tabular-nums`}>
         {r.t1 !== null ? r.t1 : ""}
       </td>
-      <td className="py-[3px] px-1 text-center border-r border-black tabular-nums">
+      <td className={`${rowPy} px-1 text-center border-r border-black tabular-nums`}>
         {r.t2 !== null ? r.t2 : ""}
       </td>
-      <td className="py-[3px] px-1 text-center border-r border-black tabular-nums">
+      <td className={`${rowPy} px-1 text-center border-r border-black tabular-nums`}>
         {r.t3 !== null ? r.t3 : ""}
       </td>
       {showUnitsColumn && (
-        <td className="py-[3px] px-1 text-center border-r border-black tabular-nums">
+        <td className={`${rowPy} px-1 text-center border-r border-black tabular-nums`}>
           {!r.isSubRow && r.units > 0 ? r.units : ""}
         </td>
       )}
-      <td className="py-[3px] px-1 text-center border-r border-black font-bold tabular-nums">
+      <td className={`${rowPy} px-1 text-center border-r border-black font-bold tabular-nums`}>
         {!r.isSubRow && r.finalGrade !== null ? r.finalGrade : ""}
       </td>
-      <td className="py-[3px] px-1 text-center text-[9px] font-semibold">
+      <td className={`${rowPy} px-1 text-center text-[9px] font-semibold`}>
         {!r.isSubRow ? (r.remarks === "—" ? "" : r.remarks) : ""}
       </td>
     </tr>
@@ -206,13 +208,14 @@ const SF9CardSheet: React.FC<{
   return (
     <div
       style={{ fontFamily: "'Bookman Old Style', Georgia, 'Times New Roman', serif" }}
-      className={`sf9-print-page bg-white text-black p-5 border border-zinc-300 rounded-lg shadow-sm min-w-[880px] w-full max-w-[1060px] mx-auto print:min-w-0 print:max-w-none print:w-full print:border-none print:shadow-none print:rounded-none print:p-0 text-[10px] leading-[1.28] ${
+      className={`sf9-print-page bg-white text-black p-5 border border-zinc-300 rounded-lg shadow-sm min-w-[880px] w-full max-w-[1060px] mx-auto print:min-w-0 print:max-w-none print:w-full print:border-none print:shadow-none print:rounded-none print:p-0 text-[10px] leading-[1.3] ${
         !isBatchLast ? "print:break-after-page" : ""
       }`}
     >
-      <div className="grid grid-cols-2 gap-7 print:gap-6 items-start">
+      <div className="grid grid-cols-2 gap-8 print:gap-9 items-stretch print:min-h-[7.35in]">
         {/* ==================== LEFT PANEL (SF9 - GRADE 4-10 / G11 / G12 Left Sheet) ==================== */}
-        <div className="space-y-2">
+        <div className="flex flex-col justify-between gap-4">
+          <div className="space-y-3">
           {/* Official DepEd Header with Dual Logos (Left: DepEd Seal, Right: School Logo) */}
           <div className="flex items-start justify-between gap-2 pt-0.5">
             <img
@@ -320,7 +323,7 @@ const SF9CardSheet: React.FC<{
           </div>
 
           {/* Learning Progress & Achievement Table (R29-R44) */}
-          <div className="pt-1">
+          <div className="pt-1.5">
             <table className="w-full border border-black border-collapse text-[9.5px]">
               <thead>
                 <tr className="bg-[#F2F2F2] border-b border-black">
@@ -440,74 +443,76 @@ const SF9CardSheet: React.FC<{
             </table>
           </div>
 
-          {/* Performance Descriptors Table (R45-R52, 3-Column SF9 Format) */}
-          <div className="pt-1.5">
-            <div className="text-[9.5px] font-bold uppercase text-center mb-0.5">
+          </div>
+
+          {/* Performance Descriptors Table (R45-R52, clean borderless SF9 Excel Format) */}
+          <div className="pt-2">
+            <div className="text-[9.5px] font-bold uppercase text-left pl-1 mb-1">
               PERFORMANCE DESCRIPTORS
             </div>
-            <table className="w-[88%] mx-auto border border-black border-collapse text-[8.5px] text-center">
+            <table className="w-[86%] mx-auto border-collapse text-[8.8px] text-center">
               <thead>
-                <tr className="bg-[#F2F2F2] border-b border-black font-bold">
-                  <th className="py-0.5 px-1.5 border-r border-black">Grading Scale</th>
-                  <th className="py-0.5 px-1.5 border-r border-black">Descriptors</th>
-                  <th className="py-0.5 px-1.5">Remarks</th>
+                <tr className="font-bold">
+                  <th className="py-0.5 px-2">Grading Scale</th>
+                  <th className="py-0.5 px-2">Descriptors</th>
+                  <th className="py-0.5 px-2">Remarks</th>
                 </tr>
               </thead>
               <tbody>
                 {isOldShs ? (
                   <>
-                    <tr className="border-b border-black">
-                      <td className="py-[1.5px] px-1.5 border-r border-black">90–100</td>
-                      <td className="py-[1.5px] px-1.5 border-r border-black">Outstanding</td>
-                      <td className="py-[1.5px] px-1.5">Passed</td>
-                    </tr>
-                    <tr className="border-b border-black">
-                      <td className="py-[1.5px] px-1.5 border-r border-black">85–89</td>
-                      <td className="py-[1.5px] px-1.5 border-r border-black">Very Satisfactory</td>
-                      <td className="py-[1.5px] px-1.5">Passed</td>
-                    </tr>
-                    <tr className="border-b border-black">
-                      <td className="py-[1.5px] px-1.5 border-r border-black">80–84</td>
-                      <td className="py-[1.5px] px-1.5 border-r border-black">Satisfactory</td>
-                      <td className="py-[1.5px] px-1.5">Passed</td>
-                    </tr>
-                    <tr className="border-b border-black">
-                      <td className="py-[1.5px] px-1.5 border-r border-black">75–79</td>
-                      <td className="py-[1.5px] px-1.5 border-r border-black">Fairly Satisfactory</td>
-                      <td className="py-[1.5px] px-1.5">Passed</td>
+                    <tr>
+                      <td className="py-[2px] px-2">90–100</td>
+                      <td className="py-[2px] px-2">Outstanding</td>
+                      <td className="py-[2px] px-2">Passed</td>
                     </tr>
                     <tr>
-                      <td className="py-[1.5px] px-1.5 border-r border-black">Below 75</td>
-                      <td className="py-[1.5px] px-1.5 border-r border-black">Did Not Meet Expectations</td>
-                      <td className="py-[1.5px] px-1.5">Failed</td>
+                      <td className="py-[2px] px-2">85–89</td>
+                      <td className="py-[2px] px-2">Very Satisfactory</td>
+                      <td className="py-[2px] px-2">Passed</td>
+                    </tr>
+                    <tr>
+                      <td className="py-[2px] px-2">80–84</td>
+                      <td className="py-[2px] px-2">Satisfactory</td>
+                      <td className="py-[2px] px-2">Passed</td>
+                    </tr>
+                    <tr>
+                      <td className="py-[2px] px-2">75–79</td>
+                      <td className="py-[2px] px-2">Fairly Satisfactory</td>
+                      <td className="py-[2px] px-2">Passed</td>
+                    </tr>
+                    <tr>
+                      <td className="py-[2px] px-2">Below 75</td>
+                      <td className="py-[2px] px-2">Did Not Meet Expectations</td>
+                      <td className="py-[2px] px-2">Failed</td>
                     </tr>
                   </>
                 ) : (
                   <>
-                    <tr className="border-b border-black">
-                      <td className="py-[1.5px] px-1.5 border-r border-black">90-100</td>
-                      <td className="py-[1.5px] px-1.5 border-r border-black">Advancing</td>
-                      <td className="py-[1.5px] px-1.5">Passed</td>
-                    </tr>
-                    <tr className="border-b border-black">
-                      <td className="py-[1.5px] px-1.5 border-r border-black">80-89</td>
-                      <td className="py-[1.5px] px-1.5 border-r border-black">Benchmarking</td>
-                      <td className="py-[1.5px] px-1.5">Passed</td>
-                    </tr>
-                    <tr className="border-b border-black">
-                      <td className="py-[1.5px] px-1.5 border-r border-black">75-79</td>
-                      <td className="py-[1.5px] px-1.5 border-r border-black">Connecting</td>
-                      <td className="py-[1.5px] px-1.5">Passed</td>
-                    </tr>
-                    <tr className="border-b border-black">
-                      <td className="py-[1.5px] px-1.5 border-r border-black">65-74</td>
-                      <td className="py-[1.5px] px-1.5 border-r border-black">Developing</td>
-                      <td className="py-[1.5px] px-1.5">Failed</td>
+                    <tr>
+                      <td className="py-[2px] px-2">90-100</td>
+                      <td className="py-[2px] px-2">Advancing</td>
+                      <td className="py-[2px] px-2">Passed</td>
                     </tr>
                     <tr>
-                      <td className="py-[1.5px] px-1.5 border-r border-black">0-64</td>
-                      <td className="py-[1.5px] px-1.5 border-r border-black">Emerging</td>
-                      <td className="py-[1.5px] px-1.5">Failed</td>
+                      <td className="py-[2px] px-2">80-89</td>
+                      <td className="py-[2px] px-2">Benchmarking</td>
+                      <td className="py-[2px] px-2">Passed</td>
+                    </tr>
+                    <tr>
+                      <td className="py-[2px] px-2">75-79</td>
+                      <td className="py-[2px] px-2">Connecting</td>
+                      <td className="py-[2px] px-2">Passed</td>
+                    </tr>
+                    <tr>
+                      <td className="py-[2px] px-2">65-74</td>
+                      <td className="py-[2px] px-2">Developing</td>
+                      <td className="py-[2px] px-2">Failed</td>
+                    </tr>
+                    <tr>
+                      <td className="py-[2px] px-2">0-64</td>
+                      <td className="py-[2px] px-2">Emerging</td>
+                      <td className="py-[2px] px-2">Failed</td>
                     </tr>
                   </>
                 )}
@@ -517,7 +522,7 @@ const SF9CardSheet: React.FC<{
         </div>
 
         {/* ==================== RIGHT PANEL (Attendance, Comments, Parent Signature, Transfer) ==================== */}
-        <div className="space-y-3 pt-0.5">
+        <div className="flex flex-col justify-between gap-4 pt-0.5">
           {/* 1. Attendance Record (Top Right, R4-R10) */}
           <table className="w-full border border-black border-collapse text-[8.5px] text-center">
             <thead>
@@ -574,19 +579,19 @@ const SF9CardSheet: React.FC<{
               TEACHER&apos;S COMMENTS / REMARKS
             </div>
             <div className="border border-black divide-y divide-black text-[9.5px]">
-              <div className="p-1.5 min-h-[46px]">
+              <div className="p-2.5 min-h-[60px] print:min-h-[64px]">
                 <div className="font-semibold">Term 1</div>
                 <div className="pl-2 pt-0.5 text-zinc-900">
                   {adviserRecord?.term1_remarks || "\u00A0"}
                 </div>
               </div>
-              <div className="p-1.5 min-h-[46px]">
+              <div className="p-2.5 min-h-[60px] print:min-h-[64px]">
                 <div className="font-semibold">Term 2</div>
                 <div className="pl-2 pt-0.5 text-zinc-900">
                   {adviserRecord?.term2_remarks || "\u00A0"}
                 </div>
               </div>
-              <div className="p-1.5 min-h-[46px]">
+              <div className="p-2.5 min-h-[60px] print:min-h-[64px]">
                 <div className="font-semibold">Term 3</div>
                 <div className="pl-2 pt-0.5 text-zinc-900">
                   {adviserRecord?.term3_remarks || "\u00A0"}
@@ -596,11 +601,11 @@ const SF9CardSheet: React.FC<{
           </div>
 
           {/* 3. Parent/s Guardian's Signature (R28-R31) */}
-          <div className="pt-1 space-y-2 text-[9.5px]">
+          <div className="pt-2 space-y-2.5 text-[9.5px]">
             <div className="text-[10px] font-bold uppercase text-center">
               PARENT/S GUARDIAN&apos;S SIGNATURE
             </div>
-            <div className="space-y-2.5 px-1">
+            <div className="space-y-3.5 px-4">
               <div className="flex items-end gap-2">
                 <span className="w-16 shrink-0">Term 1</span>
                 <span className="flex-1 border-b border-black">&nbsp;</span>
@@ -617,7 +622,7 @@ const SF9CardSheet: React.FC<{
           </div>
 
           {/* 4. Certificate of Transfer (R33-R43) */}
-          <div className="pt-2 space-y-1.5 text-[9.5px]">
+          <div className="pt-2.5 space-y-2.5 text-[9.5px]">
             <div className="text-[10px] font-bold uppercase text-center">
               CERTIFICATE OF TRANSFER
             </div>
@@ -639,7 +644,7 @@ const SF9CardSheet: React.FC<{
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-6 pt-3 text-center items-end">
+            <div className="grid grid-cols-2 gap-6 pt-5 text-center items-end">
               <div>
                 <div className="text-left text-[9px] mb-4">Approved:</div>
                 <div className="font-bold uppercase border-b border-black pb-0.5 text-[9.5px]">
@@ -657,7 +662,7 @@ const SF9CardSheet: React.FC<{
           </div>
 
           {/* 5. Cancellation of Eligibility to Transfer (R45-R50) */}
-          <div className="pt-2 space-y-2 text-[9.5px]">
+          <div className="pt-3 space-y-2.5 text-[9.5px]">
             <div className="text-[10px] font-bold uppercase text-center">
               CANCELLATION OF ELIGIBILITY TO TRANSFER
             </div>
@@ -904,6 +909,72 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
     return first.rows.filter((r) => !r.isSubRow);
   }, [consolidated]);
 
+  const summaryHeaderLayout = useMemo(() => {
+    const first = consolidated?.reports[0];
+    if (!first || summaryColumns.length === 0) {
+      return {
+        hasGroupedMapeh: false,
+        leafColumns: [] as Array<{ key: string; label: string; csvLabel: string }>,
+        mapehGroupCount: 0,
+      };
+    }
+
+    const mapehCol =
+      consolidated?.variant === "JHS_MATATAG"
+        ? summaryColumns.find((c) => c.label === "MAPEH")
+        : undefined;
+    const mapehSubs = mapehCol
+      ? first.rows.filter((r) => r.isSubRow && r.parentKey === mapehCol.key)
+      : [];
+
+    if (!mapehCol || mapehSubs.length === 0) {
+      return {
+        hasGroupedMapeh: false,
+        leafColumns: summaryColumns.map((c) => ({
+          key: c.key,
+          label: c.label,
+          csvLabel: c.label,
+        })),
+        mapehGroupCount: 0,
+      };
+    }
+
+    const leafColumns: Array<{ key: string; label: string; csvLabel: string }> = [];
+    for (const col of summaryColumns) {
+      if (col.key === mapehCol.key) {
+        for (const sub of mapehSubs) {
+          const short = /music/i.test(sub.label)
+            ? "M A"
+            : /physical|pe/i.test(sub.label)
+              ? "P E H"
+              : sub.label;
+          leafColumns.push({
+            key: sub.key,
+            label: short,
+            csvLabel: `MAPEH - ${sub.label}`,
+          });
+        }
+        leafColumns.push({
+          key: col.key,
+          label: "Term Grade",
+          csvLabel: "MAPEH (Term Grade)",
+        });
+      } else {
+        leafColumns.push({
+          key: col.key,
+          label: col.label,
+          csvLabel: col.label,
+        });
+      }
+    }
+
+    return {
+      hasGroupedMapeh: true,
+      leafColumns,
+      mapehGroupCount: mapehSubs.length + 1,
+    };
+  }, [consolidated, summaryColumns]);
+
   const summaryRankedReports = useMemo(() => {
     if (!consolidated) return [];
     const scores = consolidated.reports.map((rep) => {
@@ -1030,7 +1101,7 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
       "Learner Name",
       "LRN",
       "Sex",
-      ...summaryColumns.map((c) => c.label),
+      ...summaryHeaderLayout.leafColumns.map((c) => c.csvLabel),
       "General Average",
       "Rank",
     ];
@@ -1041,7 +1112,7 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
         rep.learner.full_name,
         rep.learner.lrn,
         rep.learner.gender,
-        ...summaryColumns.map((c) => {
+        ...summaryHeaderLayout.leafColumns.map((c) => {
           const row = rep.rows.find((r) => r.key === c.key);
           const v = row ? row[summaryTerm] : null;
           return v !== null ? String(v) : "";
@@ -1284,22 +1355,66 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-[11px] border border-sand-300">
               <thead>
-                <tr className="bg-sand-100 border-b border-sand-300 font-bold text-cyprus-900">
-                  <th className="py-2 px-2 border-r border-sand-300 w-8 text-center">#</th>
-                  <th className="py-2 px-2 border-r border-sand-300 min-w-[170px]">Learner&apos;s Name</th>
-                  <th className="py-2 px-2 border-r border-sand-300">LRN</th>
-                  <th className="py-2 px-2 border-r border-sand-300 text-center">Sex</th>
-                  {summaryColumns.map((col) => (
-                    <th key={col.key} className="py-2 px-2 border-r border-sand-300 text-center min-w-[72px]">
-                      <div>{col.label}</div>
-                      {consolidated.variant !== "JHS_MATATAG" && (
-                        <div className="text-[9px] font-normal text-sand-600">{col.units}u</div>
+                {summaryHeaderLayout.hasGroupedMapeh ? (
+                  <>
+                    <tr className="bg-sand-100 border-b border-sand-300 font-bold text-cyprus-900">
+                      <th rowSpan={2} className="py-2 px-2 border-r border-sand-300 w-8 text-center">#</th>
+                      <th rowSpan={2} className="py-2 px-2 border-r border-sand-300 min-w-[170px]">Learner&apos;s Name</th>
+                      <th rowSpan={2} className="py-2 px-2 border-r border-sand-300">LRN</th>
+                      <th rowSpan={2} className="py-2 px-2 border-r border-sand-300 text-center">Sex</th>
+                      {summaryColumns.map((col) =>
+                        col.label === "MAPEH" ? (
+                          <th
+                            key={col.key}
+                            colSpan={summaryHeaderLayout.mapehGroupCount}
+                            className="py-1.5 px-2 border-r border-sand-300 text-center bg-sand-200/50"
+                          >
+                            MAPEH
+                          </th>
+                        ) : (
+                          <th
+                            key={col.key}
+                            rowSpan={2}
+                            className="py-2 px-2 border-r border-sand-300 text-center min-w-[72px]"
+                          >
+                            <div>{col.label}</div>
+                          </th>
+                        )
                       )}
-                    </th>
-                  ))}
-                  <th className="py-2 px-2 border-r border-sand-300 text-center bg-sand-200/70">Average</th>
-                  <th className="py-2 px-2 text-center bg-sand-200/70">Rank</th>
-                </tr>
+                      <th rowSpan={2} className="py-2 px-2 border-r border-sand-300 text-center bg-sand-200/70">Average</th>
+                      <th rowSpan={2} className="py-2 px-2 text-center bg-sand-200/70">Rank</th>
+                    </tr>
+                    <tr className="bg-sand-100 border-b border-sand-300 font-bold text-cyprus-900">
+                      {summaryHeaderLayout.leafColumns
+                        .filter((c) => c.csvLabel.startsWith("MAPEH"))
+                        .map((sub) => (
+                          <th
+                            key={sub.key}
+                            className="py-1.5 px-2 border-r border-sand-300 text-center min-w-[64px] text-[10px]"
+                          >
+                            {sub.label}
+                          </th>
+                        ))}
+                    </tr>
+                  </>
+                ) : (
+                  <tr className="bg-sand-100 border-b border-sand-300 font-bold text-cyprus-900">
+                    <th className="py-2 px-2 border-r border-sand-300 w-8 text-center">#</th>
+                    <th className="py-2 px-2 border-r border-sand-300 min-w-[170px]">Learner&apos;s Name</th>
+                    <th className="py-2 px-2 border-r border-sand-300">LRN</th>
+                    <th className="py-2 px-2 border-r border-sand-300 text-center">Sex</th>
+                    {summaryColumns.map((col) => (
+                      <th key={col.key} className="py-2 px-2 border-r border-sand-300 text-center min-w-[72px]">
+                        <div>{col.label}</div>
+                        {consolidated.variant !== "JHS_MATATAG" && (
+                          <div className="text-[9px] font-normal text-sand-600">{col.units}u</div>
+                        )}
+                      </th>
+                    ))}
+                    <th className="py-2 px-2 border-r border-sand-300 text-center bg-sand-200/70">Average</th>
+                    <th className="py-2 px-2 text-center bg-sand-200/70">Rank</th>
+                  </tr>
+                )}
               </thead>
               <tbody className="divide-y divide-sand-200">
                 {(["Male", "Female"] as const).map((sex) => {
@@ -1307,7 +1422,7 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
                   return (
                     <React.Fragment key={sex}>
                       <tr className="bg-sand-50 font-bold text-cyprus-900">
-                        <td colSpan={summaryColumns.length + 6} className="py-1.5 px-2">
+                        <td colSpan={summaryHeaderLayout.leafColumns.length + 6} className="py-1.5 px-2">
                           {sex.toUpperCase()} ({groupRows.length})
                         </td>
                       </tr>
@@ -1323,7 +1438,7 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
                           <td className="py-1.5 px-2 border-r border-sand-200 text-center">
                             {sex === "Male" ? "M" : "F"}
                           </td>
-                          {summaryColumns.map((col) => {
+                          {summaryHeaderLayout.leafColumns.map((col) => {
                             const row = rep.rows.find((r) => r.key === col.key);
                             const v = row ? row[summaryTerm] : null;
                             return (
@@ -1354,7 +1469,7 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
         </div>
       ) : (
         /* SF9 REPORT CARDS VIEW */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 print:block">
           {/* Learner Selector & Subjects Included Sidebar (Hidden on Print) */}
           <div className="print:hidden lg:col-span-3 space-y-4">
             {/* SF9 Subject Filter */}
@@ -1599,7 +1714,7 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
           </div>
 
           {/* Printable SF9 Card Area */}
-          <div className="lg:col-span-9 print:col-span-12 space-y-4 overflow-x-auto print:overflow-visible">
+          <div className="lg:col-span-9 print:col-span-12 space-y-4 print:space-y-0 overflow-x-auto print:overflow-visible">
             <div className="print:hidden text-[11px] text-sand-700 bg-[#FAF8F5] border border-sand-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
               <span>
                 <strong>Print Preview Format:</strong> DepEd SF9 Official Bifold Landscape (
@@ -1664,8 +1779,11 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
                               .filter(
                                 (r) =>
                                   !(
-                                    r.key === "sshs-comm-combined" &&
-                                    selectedReport.rows.some((x) => x.isSubRow)
+                                    (r.key === "sshs-comm-combined" &&
+                                      selectedReport.rows.some((x) => x.isSubRow)) ||
+                                    selectedReport.rows.some(
+                                      (x) => x.isSubRow && x.parentKey === r.key
+                                    )
                                   )
                               )
                               .map((row) => {

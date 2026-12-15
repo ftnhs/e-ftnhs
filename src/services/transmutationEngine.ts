@@ -374,7 +374,7 @@ export function inferCurriculumAndUnits(
   const trackText = `${section?.track_strand || ""} ${section?.section_name || ""} ${subject.track_strand || ""}`.toLowerCase();
 
   if (gradeLevel <= 10) {
-    if (/^(mapeh|tle|epp)/.test(code.toLowerCase()) || /mapeh|tle|epp|music|arts|physical education/.test(name)) {
+    if (/^(mapeh|tle|epp|ma-|peh-)/.test(code.toLowerCase()) || /mapeh|tle|epp|music|arts|physical education/.test(name)) {
       return { curriculumType: "MATATAG JHS Skill-Based", units: 1 };
     }
     return { curriculumType: "MATATAG JHS", units: 1 };

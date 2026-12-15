@@ -697,6 +697,7 @@ export interface SF9SubjectGradeRow {
   label: string;
   group: "Core" | "Elective" | "Applied" | "Specialized" | "JHS";
   isSubRow?: boolean;
+  parentKey?: string;
   units: number;
   t1: number | null;
   t2: number | null;

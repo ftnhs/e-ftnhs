@@ -221,8 +221,8 @@ export async function fetchConsolidatedSF9ForSection(
     : [{ id: section.id, term_id: section.term_id }]
   ).map((s: { id: string }) => s.id);
 
-  // 2. Fetch learners, section_subjects, class_records (+grades), sf9_adviser_records, attendance
-  const [learnersRes, secSubRes, recordsRes, adviserRecRes, attendanceRes] = await Promise.all([
+  // 2. Fetch learners, section_subjects, class_records (+grades), sf9_adviser_records, attendance, and JHS MAPEH catalog components
+  const [learnersRes, secSubRes, recordsRes, adviserRecRes, attendanceRes, jhsMapehCatalogRes] = await Promise.all([
     supabase
       .from("learners")
       .select("*")
@@ -259,6 +259,13 @@ export async function fetchConsolidatedSF9ForSection(
         students:student_daily_attendance(student_name, student_lrn, status)
       `)
       .in("section_id", siblingIds),
+    section.grade_level <= 10
+      ? supabase
+          .from("subjects_catalog")
+          .select("*")
+          .eq("grade_level", section.grade_level)
+          .in("subject_code", [`MA-${section.grade_level}`, `PEH-${section.grade_level}`])
+      : Promise.resolve({ data: [] as Subject[] }),
   ]);
 
   const learners = ((learnersRes.data || []) as Learner[]).filter(
@@ -593,8 +600,176 @@ export async function fetchConsolidatedSF9ForSection(
             return (a.subject?.subject_name || "").localeCompare(b.subject?.subject_name || "");
           });
 
+      const isMapehParentSubject = (code: string, name: string) =>
+        /\bmapeh\b/i.test(`${code} ${name}`);
+      const isMusicAndArtsSubject = (code: string, name: string) =>
+        /^ma-\d+/i.test(code.trim()) || /\bmusic\s*(?:and|&)\s*arts\b/i.test(name);
+      const isPeAndHealthSubject = (code: string, name: string) =>
+        /^peh-\d+/i.test(code.trim()) ||
+        /\bphysical education\s*(?:and|&)\s*health\b/i.test(name);
+
+      const mapehSub = !isOldShs
+        ? orderedSubjects.find(
+            (ss) =>
+              ss.subject &&
+              isMapehParentSubject(ss.subject.subject_code, ss.subject.subject_name)
+          )
+        : undefined;
+      const maFromSection = !isOldShs
+        ? orderedSubjects.find(
+            (ss) =>
+              ss.subject &&
+              isMusicAndArtsSubject(ss.subject.subject_code, ss.subject.subject_name)
+          )?.subject
+        : undefined;
+      const pehFromSection = !isOldShs
+        ? orderedSubjects.find(
+            (ss) =>
+              ss.subject &&
+              isPeAndHealthSubject(ss.subject.subject_code, ss.subject.subject_name)
+          )?.subject
+        : undefined;
+      const maFromRecord = !isOldShs
+        ? classRecords.find(
+            (cr) =>
+              cr.subject &&
+              isMusicAndArtsSubject(cr.subject.subject_code, cr.subject.subject_name)
+          )?.subject
+        : undefined;
+      const pehFromRecord = !isOldShs
+        ? classRecords.find(
+            (cr) =>
+              cr.subject &&
+              isPeAndHealthSubject(cr.subject.subject_code, cr.subject.subject_name)
+          )?.subject
+        : undefined;
+      const jhsCatalogList = (jhsMapehCatalogRes.data || []) as Subject[];
+      const maFromCatalog = !isOldShs
+        ? jhsCatalogList.find((s) => isMusicAndArtsSubject(s.subject_code, s.subject_name))
+        : undefined;
+      const pehFromCatalog = !isOldShs
+        ? jhsCatalogList.find((s) => isPeAndHealthSubject(s.subject_code, s.subject_name))
+        : undefined;
+
+      const maSubject = maFromSection || maFromRecord || (mapehSub ? maFromCatalog : undefined);
+      const pehSubject = pehFromSection || pehFromRecord || (mapehSub ? pehFromCatalog : undefined);
+      const hasJhsMapehBreakdown = !isOldShs && Boolean(mapehSub || maSubject || pehSubject);
+      let mapehBlockEmitted = false;
+
+      const emitJhsMapehBlock = () => {
+        if (mapehBlockEmitted) return;
+        mapehBlockEmitted = true;
+
+        const mapehKey = mapehSub?.subject_id || "jhs-mapeh-composite";
+        const maEcrT1 = maSubject ? getSubjectTermGrade(maSubject.id, 1) : null;
+        const maEcrT2 = maSubject ? getSubjectTermGrade(maSubject.id, 2) : null;
+        const maEcrT3 = maSubject ? getSubjectTermGrade(maSubject.id, 3) : null;
+        const maT1 = maSubject ? resolveTransfereeGrade(maSubject.id, 1, maEcrT1) : null;
+        const maT2 = maSubject ? resolveTransfereeGrade(maSubject.id, 2, maEcrT2) : null;
+        const maT3 = maSubject ? resolveTransfereeGrade(maSubject.id, 3, maEcrT3) : null;
+
+        const pehEcrT1 = pehSubject ? getSubjectTermGrade(pehSubject.id, 1) : null;
+        const pehEcrT2 = pehSubject ? getSubjectTermGrade(pehSubject.id, 2) : null;
+        const pehEcrT3 = pehSubject ? getSubjectTermGrade(pehSubject.id, 3) : null;
+        const pehT1 = pehSubject ? resolveTransfereeGrade(pehSubject.id, 1, pehEcrT1) : null;
+        const pehT2 = pehSubject ? resolveTransfereeGrade(pehSubject.id, 2, pehEcrT2) : null;
+        const pehT3 = pehSubject ? resolveTransfereeGrade(pehSubject.id, 3, pehEcrT3) : null;
+
+        const rawMapehEcrT1 = mapehSub ? getSubjectTermGrade(mapehSub.subject_id, 1) : null;
+        const rawMapehEcrT2 = mapehSub ? getSubjectTermGrade(mapehSub.subject_id, 2) : null;
+        const rawMapehEcrT3 = mapehSub ? getSubjectTermGrade(mapehSub.subject_id, 3) : null;
+        const rawMapehT1 = mapehSub ? resolveTransfereeGrade(mapehSub.subject_id, 1, rawMapehEcrT1) : null;
+        const rawMapehT2 = mapehSub ? resolveTransfereeGrade(mapehSub.subject_id, 2, rawMapehEcrT2) : null;
+        const rawMapehT3 = mapehSub ? resolveTransfereeGrade(mapehSub.subject_id, 3, rawMapehEcrT3) : null;
+
+        const avgPair = (a: number | null, b: number | null, fallback: number | null) => {
+          if (a !== null && b !== null) return Math.round((a + b) / 2);
+          return fallback;
+        };
+
+        const mapehT1 = avgPair(maT1, pehT1, rawMapehT1);
+        const mapehT2 = avgPair(maT2, pehT2, rawMapehT2);
+        const mapehT3 = avgPair(maT3, pehT3, rawMapehT3);
+        const { finalGrade: mapehFinal, remarks: mapehRemarks } = computeSubjectFinalAndRemarks(
+          mapehT1,
+          mapehT2,
+          mapehT3,
+          false
+        );
+
+        rows.push({
+          key: mapehKey,
+          subjectId: mapehSub?.subject_id,
+          subjectCode: mapehSub?.subject?.subject_code || `MAPEH-${section.grade_level}`,
+          label: "MAPEH",
+          group: "JHS",
+          units: 1,
+          t1: mapehT1,
+          t2: mapehT2,
+          t3: mapehT3,
+          ecrT1: rawMapehEcrT1,
+          ecrT2: rawMapehEcrT2,
+          ecrT3: rawMapehEcrT3,
+          finalGrade: mapehFinal,
+          remarks: mapehRemarks,
+        });
+
+        if (maSubject) {
+          const { finalGrade, remarks } = computeSubjectFinalAndRemarks(maT1, maT2, maT3, false);
+          rows.push({
+            key: maSubject.id,
+            subjectId: maSubject.id,
+            subjectCode: maSubject.subject_code,
+            label: "Music and Arts",
+            group: "JHS",
+            isSubRow: true,
+            parentKey: mapehKey,
+            units: 1,
+            t1: maT1,
+            t2: maT2,
+            t3: maT3,
+            ecrT1: maEcrT1,
+            ecrT2: maEcrT2,
+            ecrT3: maEcrT3,
+            finalGrade,
+            remarks,
+          });
+        }
+
+        if (pehSubject) {
+          const { finalGrade, remarks } = computeSubjectFinalAndRemarks(pehT1, pehT2, pehT3, false);
+          rows.push({
+            key: pehSubject.id,
+            subjectId: pehSubject.id,
+            subjectCode: pehSubject.subject_code,
+            label: "Physical Education and Health",
+            group: "JHS",
+            isSubRow: true,
+            parentKey: mapehKey,
+            units: 1,
+            t1: pehT1,
+            t2: pehT2,
+            t3: pehT3,
+            ecrT1: pehEcrT1,
+            ecrT2: pehEcrT2,
+            ecrT3: pehEcrT3,
+            finalGrade,
+            remarks,
+          });
+        }
+      };
+
       for (const ss of orderedSubjects) {
         if (!ss.subject) continue;
+        if (
+          hasJhsMapehBreakdown &&
+          (isMapehParentSubject(ss.subject.subject_code, ss.subject.subject_name) ||
+            isMusicAndArtsSubject(ss.subject.subject_code, ss.subject.subject_name) ||
+            isPeAndHealthSubject(ss.subject.subject_code, ss.subject.subject_name))
+        ) {
+          emitJhsMapehBlock();
+          continue;
+        }
         const ecrT1 = getSubjectTermGrade(ss.subject_id, 1);
         const ecrT2 = getSubjectTermGrade(ss.subject_id, 2);
         const ecrT3 = getSubjectTermGrade(ss.subject_id, 3);
@@ -739,7 +914,9 @@ export function filterSF9ReportByIncludedKeys(
   includedRowKeys: Set<string>
 ): SF9LearnerReport {
   const filteredRows = report.rows.filter((r) =>
-    r.isSubRow ? includedRowKeys.has("sshs-comm-combined") : includedRowKeys.has(r.key)
+    r.isSubRow
+      ? includedRowKeys.has(r.parentKey || "sshs-comm-combined") || includedRowKeys.has(r.key)
+      : includedRowKeys.has(r.key)
   );
 
   const { generalAverage, generalRemarks } = computeGeneralAverageAndRemarks(

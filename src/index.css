@@ -198,6 +198,11 @@ dialog::backdrop {
 
   .sf9-print-page {
     page: sf9-landscape;
+    min-height: 7.55in;
+    margin: 0 !important;
+    display: flex !important;
+    flex-direction: column;
+    justify-content: center;
     break-inside: avoid;
     page-break-inside: avoid;
   }

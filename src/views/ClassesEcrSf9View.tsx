@@ -351,7 +351,51 @@ export const ClassesEcrSf9View: React.FC = () => {
 
   const assignedLoads = useMemo(() => {
     const baseLoads = assignedLoadsByTerm[activeTermNumber] || [];
-    return baseLoads.map((item) => {
+    const expanded: AssignedClassSubjectItem[] = [];
+
+    for (const item of baseLoads) {
+      const subText = `${item.subject.subject_code} ${item.subject.subject_name}`;
+      const isJhsMapeh =
+        item.section.grade_level <= 10 &&
+        /\bmapeh\b/i.test(subText) &&
+        !/music|arts|physical|health/i.test(subText);
+
+      if (isJhsMapeh) {
+        const grade = item.section.grade_level;
+        const maSub = subjects.find(
+          (s) =>
+            s.grade_level === grade &&
+            (/^ma-\d+/i.test(s.subject_code.trim()) ||
+              /\bmusic\s*(?:and|&)\s*arts\b/i.test(s.subject_name))
+        );
+        const pehSub = subjects.find(
+          (s) =>
+            s.grade_level === grade &&
+            (/^peh-\d+/i.test(s.subject_code.trim()) ||
+              /\bphysical education\s*(?:and|&)\s*health\b/i.test(s.subject_name))
+        );
+
+        if (maSub || pehSub) {
+          for (const compSub of [maSub, pehSub]) {
+            if (!compSub) continue;
+            const matchingCR = currentTermRecords.find(
+              (r) =>
+                r.subject_id === compSub.id &&
+                r.section?.grade_level === item.section.grade_level &&
+                r.section?.section_name?.trim().toLowerCase() ===
+                  item.section.section_name.trim().toLowerCase()
+            );
+            expanded.push({
+              ...item,
+              subject: compSub,
+              curriculumType: "MATATAG JHS Skill-Based",
+              existingRecordId: matchingCR?.id,
+            });
+          }
+          continue;
+        }
+      }
+
       const matchingCR =
         (item.existingRecordId
           ? currentTermRecords.find((r) => r.id === item.existingRecordId)
@@ -363,11 +407,15 @@ export const ClassesEcrSf9View: React.FC = () => {
             r.section?.section_name?.trim().toLowerCase() ===
               item.section.section_name.trim().toLowerCase()
         );
-      return matchingCR
-        ? { ...item, existingRecordId: matchingCR.id }
-        : { ...item, existingRecordId: undefined };
-    });
-  }, [assignedLoadsByTerm, activeTermNumber, currentTermRecords]);
+      expanded.push(
+        matchingCR
+          ? { ...item, existingRecordId: matchingCR.id }
+          : { ...item, existingRecordId: undefined }
+      );
+    }
+
+    return expanded;
+  }, [assignedLoadsByTerm, activeTermNumber, currentTermRecords, subjects]);
 
   const isRecordOwner = Boolean(
     selectedRecord && profile?.id && selectedRecord.teacher_id === profile.id
