@@ -595,10 +595,14 @@ function parseTermSheet(
     const norm = normalizePersonNameForMatch(entry.name);
     let matchedRoster = rosterByNormName.get(norm);
     if (!matchedRoster) {
+      let bestRosterScore = 0;
       for (const r of rosterByNormName.values()) {
-        if (scorePersonNameMatch(r.fullName, entry.name) >= 0.9) {
+        const s =
+          scorePersonNameMatch(r.fullName, entry.name) +
+          (r.gender === entry.gender ? 0.02 : 0);
+        if (s >= 0.82 && s > bestRosterScore) {
+          bestRosterScore = s;
           matchedRoster = r;
-          break;
         }
       }
     }

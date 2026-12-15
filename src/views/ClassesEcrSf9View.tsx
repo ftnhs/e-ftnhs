@@ -8,6 +8,7 @@ import {
   updateClassRecordHpsAndRecalculate,
   initializeClassRecordData,
   syncEnrolledLearnersToClassRecord,
+  updateClassRecordStatus,
 } from"../services/classRecordService";
 import {
   computeExamBreakdown,
@@ -50,6 +51,8 @@ import {
   Minus,
   RotateCcw,
   AlertTriangle,
+  Lock,
+  Unlock,
 } from"lucide-react";
 
 function formatCurriculumLabel(type: CurriculumType): string {
@@ -112,6 +115,8 @@ export const ClassesEcrSf9View: React.FC = () => {
   const [isUploadModalOpen, setIsUploadModalOpen] = useState<boolean>(false);
   const [isInitializeConfirmOpen, setIsInitializeConfirmOpen] = useState<boolean>(false);
   const [isInitializingEcr, setIsInitializingEcr] = useState<boolean>(false);
+  const [isUnlockConfirmOpen, setIsUnlockConfirmOpen] = useState<boolean>(false);
+  const [isUpdatingLock, setIsUpdatingLock] = useState<boolean>(false);
   const [createPrefill, setCreatePrefill] = useState<{
     subjectId?: string;
     sectionId?: string;
@@ -364,9 +369,14 @@ export const ClassesEcrSf9View: React.FC = () => {
     });
   }, [assignedLoadsByTerm, activeTermNumber, currentTermRecords]);
 
-  const canEditActiveRecord = Boolean(
+  const isRecordOwner = Boolean(
     selectedRecord && profile?.id && selectedRecord.teacher_id === profile.id
   );
+  const isLocked = selectedRecord?.status === "Locked";
+  const canToggleLock = Boolean(
+    selectedRecord && (isRecordOwner || profile?.role === "Super Admin")
+  );
+  const canEditActiveRecord = Boolean(isRecordOwner && !isLocked);
 
   const handleSelectTerm = async (targetTerm: 1 | 2 | 3) => {
     setActiveTermNumber(targetTerm);
@@ -397,7 +407,7 @@ export const ClassesEcrSf9View: React.FC = () => {
   };
 
   const handleSyncLearnersToActiveECR = async () => {
-    if (!selectedRecord || selectedRecord.teacher_id !== profile?.id) return;
+    if (!selectedRecord || selectedRecord.teacher_id !== profile?.id || selectedRecord.status === "Locked") return;
     const res = await syncEnrolledLearnersToClassRecord(selectedRecord);
     setGrades(recalculateGradeRows(selectedRecord, res.grades));
     setSyncNotice(
@@ -430,7 +440,7 @@ export const ClassesEcrSf9View: React.FC = () => {
     index: number,
     value: number
   ) => {
-    if (!selectedRecord || selectedRecord.teacher_id !== profile?.id) return;
+    if (!selectedRecord || selectedRecord.teacher_id !== profile?.id || selectedRecord.status === "Locked") return;
     const safeVal = Math.max(0, Number.isFinite(value) ? value : 0);
     const exMaxScores = selectedRecord.ex_max_scores ?? [0, 0, 0];
     const effectiveQaMax = selectedRecord.qa_weight > 0 ? selectedRecord.qa_max_score || 100 : 0;
@@ -521,7 +531,7 @@ export const ClassesEcrSf9View: React.FC = () => {
     nextExMax: number[],
     immediate = false
   ) => {
-    if (!selectedRecord || selectedRecord.teacher_id !== profile?.id) return;
+    if (!selectedRecord || selectedRecord.teacher_id !== profile?.id || selectedRecord.status === "Locked") return;
     const effectiveQaMax = selectedRecord.qa_weight > 0 ? 100 : 0;
 
     const nextRecord: ClassRecord = {
@@ -559,7 +569,7 @@ export const ClassesEcrSf9View: React.FC = () => {
   };
 
   const handleHpsChange = (component: "ww" | "pt" | "ex", index: number, value: number) => {
-    if (!selectedRecord || selectedRecord.teacher_id !== profile?.id) return;
+    if (!selectedRecord || selectedRecord.teacher_id !== profile?.id || selectedRecord.status === "Locked") return;
     const safeVal = Math.max(0, Math.round(Number.isFinite(value) ? value : 0));
     const nextWw = [...selectedRecord.ww_max_scores];
     const nextPt = [...selectedRecord.pt_max_scores];
@@ -574,7 +584,7 @@ export const ClassesEcrSf9View: React.FC = () => {
   };
 
   const handleAdjustTaskCount = (component: "ww" | "pt", delta: 1 | -1) => {
-    if (!selectedRecord || selectedRecord.teacher_id !== profile?.id) return;
+    if (!selectedRecord || selectedRecord.teacher_id !== profile?.id || selectedRecord.status === "Locked") return;
     const nextWw = [...selectedRecord.ww_max_scores];
     const nextPt = [...selectedRecord.pt_max_scores];
     const currEx = selectedRecord.ex_max_scores ?? [0, 0, 0];
@@ -594,7 +604,7 @@ export const ClassesEcrSf9View: React.FC = () => {
   };
 
   const handleApplyDepEdExamHps = () => {
-    if (!selectedRecord || selectedRecord.teacher_id !== profile?.id) return;
+    if (!selectedRecord || selectedRecord.teacher_id !== profile?.id || selectedRecord.status === "Locked") return;
     const std = getDepEdStandardExamHps(
       selectedRecord.section?.grade_level,
       selectedRecord.curriculum_type
@@ -619,7 +629,7 @@ export const ClassesEcrSf9View: React.FC = () => {
   };
 
   const handleConfirmInitializeEcr = async () => {
-    if (!selectedRecord || selectedRecord.teacher_id !== profile?.id) return;
+    if (!selectedRecord || selectedRecord.teacher_id !== profile?.id || selectedRecord.status === "Locked") return;
 
     // Cancel any pending debounced score/HPS saves so stale values cannot overwrite the reset
     Object.values(scoreSaveTimersRef.current).forEach((t) => clearTimeout(t));
@@ -675,6 +685,34 @@ export const ClassesEcrSf9View: React.FC = () => {
           })
       );
   }, [grades]);
+
+  const handleToggleRecordLock = async (nextStatus: "Locked" | "Active") => {
+    if (!selectedRecord || !canToggleLock) return;
+    setIsUpdatingLock(true);
+    try {
+      const res = await updateClassRecordStatus(selectedRecord.id, nextStatus);
+      if (!res.success) {
+        setSyncNotice(res.error || "Failed to update E-Class Record lock status.");
+        setTimeout(() => setSyncNotice(null), 5000);
+        return;
+      }
+      const updatedRecord: ClassRecord = { ...selectedRecord, status: nextStatus };
+      latestRecordRef.current = updatedRecord;
+      setSelectedRecord(updatedRecord);
+      setRecords((prev) =>
+        prev.map((r) => (r.id === updatedRecord.id ? { ...r, status: nextStatus } : r))
+      );
+      setIsUnlockConfirmOpen(false);
+      setSyncNotice(
+        nextStatus === "Locked"
+          ? `Term ${selectedRecord.term_number} E-Class Record is now LOCKED. Scores are protected against accidental changes.`
+          : `Term ${selectedRecord.term_number} E-Class Record is now UNLOCKED for editing.`
+      );
+      setTimeout(() => setSyncNotice(null), 4500);
+    } finally {
+      setIsUpdatingLock(false);
+    }
+  };
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6 print:p-0 print:max-w-none">
@@ -900,7 +938,9 @@ export const ClassesEcrSf9View: React.FC = () => {
             </option>
             {currentTermRecords.map((r) => (
               <option key={r.id} value={r.id}>
+                {r.status === "Locked" ? "🔒 " : ""}
                 {r.subject?.subject_name} • Gr. {r.section?.grade_level}-{r.section?.section_name} ({formatCurriculumLabel(r.curriculum_type)})
+                {r.status === "Locked" ? " [Locked]" : ""}
               </option>
             ))}
           </select>
@@ -941,8 +981,59 @@ export const ClassesEcrSf9View: React.FC = () => {
             <Upload className="w-3.5 h-3.5 text-crimson-600" />
             <span>Upload Current ECR</span>
           </button>
+
+          {selectedRecord && canToggleLock && (
+            isLocked ? (
+              <button
+                type="button"
+                onClick={() => setIsUnlockConfirmOpen(true)}
+                disabled={isUpdatingLock}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-100 border border-amber-300 text-amber-950 hover:bg-amber-200 transition-colors cursor-pointer disabled:opacity-50"
+                title="Unlock this E-Class Record to allow grade edits"
+              >
+                <Unlock className="w-3.5 h-3.5 text-amber-800" />
+                <span>Unlock ECR</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleToggleRecordLock("Locked")}
+                disabled={isUpdatingLock}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F3D2E] hover:bg-[#0A2E22] text-white transition-colors cursor-pointer disabled:opacity-50"
+                title="Lock this E-Class Record so announced / initial SF9 grades cannot be accidentally modified"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>{isUpdatingLock ? "Locking..." : "Lock ECR"}</span>
+              </button>
+            )
+          )}
         </div>
       </div>
+
+      {selectedRecord && isLocked && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950"
+        >
+          <div className="flex items-center gap-2">
+            <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              <strong>E-Class Record Locked (Term {selectedRecord.term_number}):</strong>{" "}
+              Scores and Highest Possible Scores are read-only to protect announced grades and initial SF9 outputs.
+            </span>
+          </div>
+          {canToggleLock && (
+            <button
+              type="button"
+              onClick={() => setIsUnlockConfirmOpen(true)}
+              disabled={isUpdatingLock}
+              className="px-3 py-1 rounded-lg bg-white border border-amber-300 text-amber-950 font-semibold hover:bg-amber-100 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              Unlock to Edit
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 3. Main Spreadsheet Matrix */}
       {isLoading ? (
@@ -1497,6 +1588,60 @@ export const ClassesEcrSf9View: React.FC = () => {
           initialTermNumber={activeTermNumber}
           onRecordCreated={handleRecordCreated}
         />
+      )}
+
+      {isUnlockConfirmOpen && selectedRecord && canToggleLock && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="unlock-ecr-confirm-title"
+          aria-describedby="unlock-ecr-confirm-desc"
+        >
+          <div className="bg-white border border-sand-200 rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                <Unlock className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3
+                  id="unlock-ecr-confirm-title"
+                  className="text-base font-bold text-cyprus-900 font-display"
+                >
+                  Unlock E-Class Record?
+                </h3>
+                <p id="unlock-ecr-confirm-desc" className="text-xs text-sand-700 leading-relaxed">
+                  <strong>
+                    {selectedRecord.subject?.subject_name} • Gr.{" "}
+                    {selectedRecord.section?.grade_level}-{selectedRecord.section?.section_name}{" "}
+                    (Term {selectedRecord.term_number})
+                  </strong>{" "}
+                  is currently locked to protect announced grades and initial SF9 values. Unlocking
+                  will allow editing scores and Highest Possible Scores again.
+                </p>
+              </div>
+            </div>
+
+            <div className="pt-2 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setIsUnlockConfirmOpen(false)}
+                disabled={isUpdatingLock}
+                className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold border border-sand-300 text-cyprus-900 hover:bg-sand-100 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Keep Locked
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleToggleRecordLock("Active")}
+                disabled={isUpdatingLock}
+                className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isUpdatingLock ? "Unlocking..." : "Unlock ECR"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {isInitializeConfirmOpen && selectedRecord && canEditActiveRecord && (

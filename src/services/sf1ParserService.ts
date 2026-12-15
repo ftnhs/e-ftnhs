@@ -585,7 +585,14 @@ function buildStructuredNameCandidates(raw: string): StructuredNameCandidate[] {
 
 function scoreStructuredPair(a: StructuredNameCandidate, b: StructuredNameCandidate): number {
   const surnameSim = fuzzyTokenSimilarity(a.surnameJoined, b.surnameJoined);
-  const { maxScore: givenSim } = scoreTokenLists(a.givenTokens, b.givenTokens);
+  const { maxScore: rawGivenSim, minScore: givenMinSim } = scoreTokenLists(
+    a.givenTokens,
+    b.givenTokens
+  );
+  const givenSim =
+    surnameSim >= 0.85 && givenMinSim >= 0.85 && rawGivenSim < 0.78
+      ? 0.6 * rawGivenSim + 0.4 * givenMinSim
+      : rawGivenSim;
 
   // Prevent sibling false positives when surnames match but given names clearly differ
   if (surnameSim < 0.68 || givenSim < 0.72) {

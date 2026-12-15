@@ -6,6 +6,7 @@ import type {
   SchoolSettings,
   SF9LearnerReport,
   SF9SubjectGradeRow,
+  SF9TransfereeSubjectGrades,
 } from "../../types";
 import {
   fetchClassesWithStats,
@@ -19,6 +20,7 @@ import {
   SF9_MONTH_KEYS,
   type ConsolidatedSectionData,
 } from "../../services/sf9Service";
+import { getSF9PerformanceDescriptor } from "../../services/transmutationEngine";
 import { schoolReferenceService } from "../../services/schoolReferenceService";
 import { sanitizeSpreadsheetValue } from "../../services/fileSanitizer";
 import {
@@ -39,6 +41,87 @@ interface ConsolidatedSF9PanelProps {
   currentUser: Profile;
   isPrivileged: boolean;
 }
+
+const SF9_BUILT_IN_COMMENT_GROUPS: Array<{ label: string; comments: string[] }> = [
+  {
+    label: "Excellent / Model Performance",
+    comments: [
+      "Easily grasps advanced topics and consistently seeks out extension activities to challenge themselves.",
+      "Shows exceptional skill in all tasks and continuously strives to be excellent.",
+      "Has learned the lessons excellently and show this in their tasks and tests.",
+      "Always active in class and gives meaningful contributions to discussions.",
+      "Shows excellent behavior, discipline, and responsibility as a student.",
+      "Continuously shows a high level of diligence and dedication to studying.",
+      "Excellent in following instructions and completing tasks with quality.",
+      "Showed great improvement and excellence in various subjects.",
+      "Has excellent ability in understanding and applying fundamental concepts.",
+      "Always ready, hardworking, and positive in every school task.",
+      "Takes pride in their excellent performance and being a model student.",
+      "Shows creativity and excellent skills in completing tasks.",
+      "Continuously inspires their classmates through good examples.",
+      "Achieves learning goals beyond expectations.",
+      "Has high self-confidence and collaborates excellently with others.",
+      "Keep up this amazing performance and positive attitude towards studies.",
+      "Their performance is excellent and continuously strives to further improve their skills.",
+    ],
+  },
+  {
+    label: "Good / Satisfactory Progress",
+    comments: [
+      "Shows a good attitude and behavior towards tasks.",
+      "Attentive and responsible in fulfilling duties as a student.",
+      "Active in class and participates in discussions and activities.",
+      "Continuously shows good manners and gets along well with classmates.",
+      "Achieves the usual expectations in tasks and shows initiative in learning.",
+      "Properly shows interest and a positive attitude towards learning.",
+      "Has the ability to use what they have learned in various situations.",
+      "Continuously strives to further improve their performance.",
+      "Listens well and follows the teacher's instructions.",
+      "Shows responsibility and diligence in their tasks.",
+      "Has good participation in class activities.",
+      "Has good academic behavior and attitude.",
+      "Continue the effort to achieve even more success.",
+      "Shows adequate understanding of the lessons and continues to improve.",
+      "Does the tasks but still needs a little guidance to be better.",
+      "Participates in class and strives to learn the lessons.",
+      "Continuously shows effort in completing tasks.",
+      "Has the ability to learn and further develop their skills.",
+      "Achieves the main learning goals.",
+    ],
+  },
+  {
+    label: "Needs Guidance & Support",
+    comments: [
+      "Just needs continuous practice to better improve their performance.",
+      "Needs more practice to improve their performance in class.",
+      "Needs additional guidance in understanding the lessons.",
+      "Still needs to improve in following instructions and participating in tasks.",
+      "Needs more regular practice to hone their skills.",
+      "Has the ability to improve if more effort is dedicated to studying.",
+      "Still needs more reliable support at home.",
+      "Needs help to better understand some important concepts.",
+      "Encourage them to participate more actively in discussions.",
+      "Has unique abilities but still needs development.",
+      "Needs continuous support from the teacher and parents.",
+      "Must improve diligence and neatness in doing tasks.",
+      "Continuously guide to build more self-confidence.",
+      "Needs greater effort to achieve expected learning.",
+      "Needs more guidance and support to develop their learning.",
+      "Still needs to focus on fundamental study skills.",
+      "Encourage regular practice and doing homework.",
+      "Needs additional help to understand the lessons.",
+      "Still needs to develop responsibility in school tasks.",
+      "Should be given more opportunities to showcase their abilities.",
+      "Needs continuous monitoring to develop their skills.",
+      "Needs opportunities to build a more positive attitude towards studying.",
+      "Encourage having more learning practice.",
+      "Needs additional practice in basic skills.",
+      "Must be more enthusiastic to achieve learning goals.",
+      "Still needs to improve concentration and focus in class.",
+      "Will continuously be helped to have progress in academics and behavior.",
+    ],
+  },
+];
 
 const SF9CardSheet: React.FC<{
   data: ConsolidatedSectionData;
@@ -639,6 +722,11 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
   const [admittedTo, setAdmittedTo] = useState<string>("");
   const [eligibleFor, setEligibleFor] = useState<string>("");
   const [isSavingRemarks, setIsSavingRemarks] = useState<boolean>(false);
+  const [transfereeDraft, setTransfereeDraft] = useState<
+    Record<string, { t1: string; t2: string; t3: string }>
+  >({});
+  const [isTransfereeEditorOpen, setIsTransfereeEditorOpen] = useState<boolean>(true);
+  const [isSavingTransfereeGrades, setIsSavingTransfereeGrades] = useState<boolean>(false);
   const [toast, setToast] = useState<{ text: string; type: "success" | "error" } | null>(null);
 
   const loadInitial = useCallback(async () => {
@@ -685,9 +773,7 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
   const isSectionAdviser = Boolean(
     selectedSection && selectedSection.adviser_id === currentUser.id
   );
-  const canPrintSF9 = Boolean(
-    isSuperAdmin || (currentUser.role === "Adviser" && isSectionAdviser)
-  );
+  const canPrintSF9 = Boolean(isSuperAdmin || isSectionAdviser);
 
   useEffect(() => {
     if (!canPrintSF9 && viewMode === "sf9") {
@@ -795,6 +881,20 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
     setT3Remark(rec?.term3_remarks || "");
     setAdmittedTo(rec?.admitted_to_grade || "");
     setEligibleFor(rec?.eligible_for_grade || "");
+
+    const manual = rec?.manual_grades || {};
+    const draft: Record<string, { t1: string; t2: string; t3: string }> = {};
+    if (selectedReport) {
+      for (const row of selectedReport.rows) {
+        const saved = manual[row.key];
+        draft[row.key] = {
+          t1: saved?.t1 !== undefined && saved?.t1 !== null ? String(saved.t1) : "",
+          t2: saved?.t2 !== undefined && saved?.t2 !== null ? String(saved.t2) : "",
+          t3: saved?.t3 !== undefined && saved?.t3 !== null ? String(saved.t3) : "",
+        };
+      }
+    }
+    setTransfereeDraft(draft);
   }, [selectedReport]);
 
   const summaryColumns = useMemo(() => {
@@ -846,6 +946,8 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
         term3_remarks: t3Remark.trim() || null,
         admitted_to_grade: admittedTo.trim() || null,
         eligible_for_grade: eligibleFor.trim() || null,
+        manual_attendance: selectedReport.adviserRecord?.manual_attendance,
+        manual_grades: selectedReport.adviserRecord?.manual_grades,
         updated_by: currentUser.id,
       });
       setToast({ text: "SF9 adviser comments & transfer info saved.", type: "success" });
@@ -856,6 +958,69 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
       setToast({ text: "Failed to save adviser comments.", type: "error" });
     } finally {
       setIsSavingRemarks(false);
+    }
+  };
+
+  const handleSaveTransfereeGrades = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSection || !selectedReport || !canPrintSF9) return;
+    if (selectedReport.learner.enrollment_status !== "Transferred In") {
+      setToast({
+        text: "Previous-school SF9 grade entry is only allowed for Transferred In learners.",
+        type: "error",
+      });
+      return;
+    }
+
+    const nextManualGrades: Record<string, SF9TransfereeSubjectGrades> = {};
+    for (const [rowKey, vals] of Object.entries(transfereeDraft)) {
+      const entry: SF9TransfereeSubjectGrades = {};
+      for (const termKey of ["t1", "t2", "t3"] as const) {
+        const raw = vals[termKey].trim();
+        if (!raw) continue;
+        const num = Number(raw);
+        if (!Number.isFinite(num) || num < 60 || num > 100) {
+          setToast({
+            text: `Invalid grade "${raw}". DepEd SF9 grades must be between 60 and 100.`,
+            type: "error",
+          });
+          return;
+        }
+        entry[termKey] = Math.round(num);
+      }
+      if (entry.t1 !== undefined || entry.t2 !== undefined || entry.t3 !== undefined) {
+        nextManualGrades[rowKey] = entry;
+      }
+    }
+
+    setIsSavingTransfereeGrades(true);
+    try {
+      const rec = selectedReport.adviserRecord;
+      await saveSF9AdviserRecord({
+        sectionId: selectedSection.id,
+        learnerId: selectedReport.learner.id,
+        term1_remarks: rec?.term1_remarks ?? null,
+        term2_remarks: rec?.term2_remarks ?? null,
+        term3_remarks: rec?.term3_remarks ?? null,
+        admitted_to_grade: rec?.admitted_to_grade ?? null,
+        eligible_for_grade: rec?.eligible_for_grade ?? null,
+        transfer_school: rec?.transfer_school ?? null,
+        transfer_date: rec?.transfer_date ?? null,
+        manual_attendance: rec?.manual_attendance ?? {},
+        manual_grades: nextManualGrades,
+        updated_by: currentUser.id,
+      });
+      setToast({
+        text: `Saved previous-school SF9 grades for transferee ${selectedReport.learner.full_name}.`,
+        type: "success",
+      });
+      setTimeout(() => setToast(null), 4000);
+      await loadConsolidated(selectedSection);
+    } catch (err) {
+      console.error(err);
+      setToast({ text: "Failed to save transferee SF9 grades.", type: "error" });
+    } finally {
+      setIsSavingTransfereeGrades(false);
     }
   };
 
@@ -987,10 +1152,10 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
             ) : (
               <span
                 className="px-3 py-2 rounded-xl text-[11px] font-semibold bg-sand-100 text-sand-700 border border-sand-200 flex items-center gap-1.5"
-                title="Only the Super Admin or users with the Adviser role assigned to this section can print SF9 Report Cards."
+                title="Only the Super Admin or the assigned Class Adviser for this section can print SF9 Report Cards."
               >
                 <Lock className="w-3.5 h-3.5 text-sand-600" />
-                <span>SF9 Printing: Advisers &amp; Super Admin Only</span>
+                <span>SF9 Printing: Assigned Adviser &amp; Super Admin Only</span>
               </span>
             )}
             <button
@@ -1062,18 +1227,6 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
           )}
         </div>
       </div>
-
-      {isSectionAdviser && currentUser.role !== "Adviser" && !isSuperAdmin && (
-        <div
-          role="status"
-          className="print:hidden p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2"
-        >
-          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
-          <span>
-            You are assigned as section adviser for Grade {selectedSection?.grade_level} - {selectedSection?.section_name}, but your account role is currently <strong>{currentUser.role}</strong>. Ask an Admin to update your role to <strong>Adviser</strong> in Personnel Settings to unlock SF9 printing.
-          </span>
-        </div>
-      )}
 
       {isLoading ? (
         <div className="py-14 text-center text-xs text-sand-600 space-y-2">
@@ -1283,7 +1436,20 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="font-bold truncate">{rep.learner.full_name}</div>
+                      <div className="font-bold truncate flex items-center gap-1.5">
+                        <span className="truncate">{rep.learner.full_name}</span>
+                        {rep.learner.enrollment_status === "Transferred In" && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 ${
+                              active
+                                ? "bg-amber-300/25 text-amber-200"
+                                : "bg-amber-100 text-amber-800"
+                            }`}
+                          >
+                            Transferee
+                          </span>
+                        )}
+                      </div>
                       <div className={`text-[10px] font-mono ${active ? "text-sand-300" : "text-sand-600"}`}>
                         {rep.learner.lrn} • {rep.learner.gender === "Male" ? "M" : "F"}
                       </div>
@@ -1313,43 +1479,87 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
                 <div className="text-xs font-bold text-cyprus-900 border-b border-sand-200 pb-1.5">
                   Adviser SF9 Comments &amp; Transfer
                 </div>
-                <div>
-                  <label htmlFor="sf9-t1-rem" className="block text-[11px] font-semibold text-cyprus-900 mb-0.5">
-                    Term 1 Comment
-                  </label>
-                  <input
-                    id="sf9-t1-rem"
-                    type="text"
-                    value={t1Remark}
-                    onChange={(e) => setT1Remark(e.target.value)}
-                    placeholder="Shows commendable progress..."
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-sand-300 text-xs"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="sf9-t2-rem" className="block text-[11px] font-semibold text-cyprus-900 mb-0.5">
-                    Term 2 Comment
-                  </label>
-                  <input
-                    id="sf9-t2-rem"
-                    type="text"
-                    value={t2Remark}
-                    onChange={(e) => setT2Remark(e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-sand-300 text-xs"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="sf9-t3-rem" className="block text-[11px] font-semibold text-cyprus-900 mb-0.5">
-                    Term 3 Comment
-                  </label>
-                  <input
-                    id="sf9-t3-rem"
-                    type="text"
-                    value={t3Remark}
-                    onChange={(e) => setT3Remark(e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-sand-300 text-xs"
-                  />
-                </div>
+                {(
+                  [
+                    {
+                      id: "sf9-t1-rem",
+                      selectId: "sf9-t1-preset",
+                      label: "Term 1 Comment",
+                      value: t1Remark,
+                      setter: setT1Remark,
+                    },
+                    {
+                      id: "sf9-t2-rem",
+                      selectId: "sf9-t2-preset",
+                      label: "Term 2 Comment",
+                      value: t2Remark,
+                      setter: setT2Remark,
+                    },
+                    {
+                      id: "sf9-t3-rem",
+                      selectId: "sf9-t3-preset",
+                      label: "Term 3 Comment",
+                      value: t3Remark,
+                      setter: setT3Remark,
+                    },
+                  ] as const
+                ).map((termField) => (
+                  <div key={termField.id} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor={termField.id}
+                        className="block text-[11px] font-semibold text-cyprus-900"
+                      >
+                        {termField.label}
+                      </label>
+                      {termField.value.trim() !== "" && (
+                        <button
+                          type="button"
+                          onClick={() => termField.setter("")}
+                          className="text-[10px] font-semibold text-crimson-700 hover:underline cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <select
+                      id={termField.selectId}
+                      aria-label={`Select built-in ${termField.label}`}
+                      value={
+                        SF9_BUILT_IN_COMMENT_GROUPS.some((g) =>
+                          g.comments.includes(termField.value)
+                        )
+                          ? termField.value
+                          : ""
+                      }
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          termField.setter(e.target.value);
+                        }
+                      }}
+                      className="w-full px-2 py-1.5 rounded-lg border border-sand-300 bg-[#FAF8F5] text-[11px] text-cyprus-900"
+                    >
+                      <option value="">-- Select built-in comment --</option>
+                      {SF9_BUILT_IN_COMMENT_GROUPS.map((grp) => (
+                        <optgroup key={grp.label} label={grp.label}>
+                          {grp.comments.map((comment) => (
+                            <option key={comment} value={comment}>
+                              {comment}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </select>
+                    <textarea
+                      id={termField.id}
+                      rows={2}
+                      value={termField.value}
+                      onChange={(e) => termField.setter(e.target.value)}
+                      placeholder="Select a built-in comment above or type custom remarks..."
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-sand-300 text-xs resize-y"
+                    />
+                  </div>
+                ))}
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label htmlFor="sf9-admitted" className="block text-[11px] font-semibold text-cyprus-900 mb-0.5">
@@ -1404,6 +1614,197 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
               </span>
               <span className="text-[10px] text-sand-600">Matches A4 Landscape print output</span>
             </div>
+
+            {/* Transferee Previous-School Grade Entry (Strictly for Transferred In learners + Adviser/Super Admin) */}
+            {!isBatchPrinting &&
+              canPrintSF9 &&
+              selectedReport &&
+              selectedReport.learner.enrollment_status === "Transferred In" && (
+                <form
+                  onSubmit={handleSaveTransfereeGrades}
+                  className="print:hidden bg-white rounded-2xl border border-amber-300 p-4 shadow-xs space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 pb-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold uppercase">
+                        Transferee Only
+                      </span>
+                      <h4 className="text-xs font-bold text-cyprus-900">
+                        Previous-School SF9 Grades — {selectedReport.learner.full_name}
+                      </h4>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsTransfereeEditorOpen((prev) => !prev)}
+                      className="text-[11px] font-semibold text-cyprus-900 hover:underline cursor-pointer"
+                    >
+                      {isTransfereeEditorOpen ? "Hide Editor" : "Show Editor"}
+                    </button>
+                  </div>
+
+                  {isTransfereeEditorOpen && (
+                    <>
+                      <p className="text-[11px] text-sand-700">
+                        Enter grades from the learner&apos;s previous school (60–100) for terms not recorded in FTNHS E-Class Records. Leave blank to use the FTNHS E-Class Record grade.
+                      </p>
+                      <div className="overflow-x-auto border border-sand-200 rounded-xl">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead className="bg-sand-100 text-cyprus-900 border-b border-sand-200">
+                            <tr>
+                              <th className="py-2 px-3 font-bold">Learning Area / Subject</th>
+                              <th className="py-2 px-2 text-center font-bold w-20">Term 1</th>
+                              <th className="py-2 px-2 text-center font-bold w-20">Term 2</th>
+                              <th className="py-2 px-2 text-center font-bold w-20">Term 3</th>
+                              <th className="py-2 px-2 text-center font-bold w-20">Final</th>
+                              <th className="py-2 px-2 text-center font-bold w-24">Remarks</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-sand-200">
+                            {selectedReport.rows
+                              .filter(
+                                (r) =>
+                                  !(
+                                    r.key === "sshs-comm-combined" &&
+                                    selectedReport.rows.some((x) => x.isSubRow)
+                                  )
+                              )
+                              .map((row) => {
+                                const draft = transfereeDraft[row.key] || {
+                                  t1: "",
+                                  t2: "",
+                                  t3: "",
+                                };
+                                const resolvePreview = (
+                                  raw: string,
+                                  ecrVal: number | null | undefined
+                                ): number | null => {
+                                  const trimmed = raw.trim();
+                                  if (trimmed !== "") {
+                                    const n = Number(trimmed);
+                                    if (Number.isFinite(n) && n >= 60 && n <= 100) {
+                                      return Math.round(n);
+                                    }
+                                  }
+                                  return ecrVal ?? null;
+                                };
+                                const p1 = resolvePreview(draft.t1, row.ecrT1);
+                                const p2 = resolvePreview(draft.t2, row.ecrT2);
+                                const p3 = resolvePreview(draft.t3, row.ecrT3);
+                                const allThreeComplete =
+                                  p1 !== null && p2 !== null && p3 !== null;
+                                const previewFinal = allThreeComplete
+                                  ? Math.round((p1 + p2 + p3) / 3)
+                                  : null;
+                                const previewRemarks =
+                                  previewFinal !== null
+                                    ? getSF9PerformanceDescriptor(
+                                        previewFinal,
+                                        consolidated.variant === "OLD_SHS"
+                                      ).remarks
+                                    : "";
+
+                                return (
+                                  <tr key={row.key} className="hover:bg-sand-50">
+                                    <td
+                                      className={`py-1.5 px-3 ${
+                                        row.isSubRow
+                                          ? "pl-6 italic text-sand-700"
+                                          : "font-semibold text-cyprus-900"
+                                      }`}
+                                    >
+                                      {row.label}
+                                    </td>
+                                    {(["t1", "t2", "t3"] as const).map((tk, tIdx) => {
+                                      const ecrVal =
+                                        tIdx === 0
+                                          ? row.ecrT1
+                                          : tIdx === 1
+                                            ? row.ecrT2
+                                            : row.ecrT3;
+                                      return (
+                                        <td key={tk} className="py-1 px-1.5 text-center">
+                                          <input
+                                            type="number"
+                                            min="60"
+                                            max="100"
+                                            step="1"
+                                            value={draft[tk]}
+                                            placeholder={
+                                              ecrVal !== null && ecrVal !== undefined
+                                                ? String(ecrVal)
+                                                : "—"
+                                            }
+                                            title={
+                                              ecrVal !== null && ecrVal !== undefined
+                                                ? `FTNHS ECR Grade: ${ecrVal}. Type a grade (60–100) to override from previous school.`
+                                                : "Enter previous-school grade (60–100)"
+                                            }
+                                            onFocus={(e) => e.currentTarget.select()}
+                                            onChange={(e) => {
+                                              const val = e.target.value;
+                                              setTransfereeDraft((prev) => ({
+                                                ...prev,
+                                                [row.key]: {
+                                                  ...(prev[row.key] || {
+                                                    t1: "",
+                                                    t2: "",
+                                                    t3: "",
+                                                  }),
+                                                  [tk]: val,
+                                                },
+                                              }));
+                                            }}
+                                            aria-label={`${row.label} Term ${tIdx + 1} Transferee Grade`}
+                                            className={`w-16 px-1.5 py-1 text-center font-mono text-xs rounded border focus:ring-1 focus:ring-cyprus-700 ${
+                                              draft[tk].trim() !== ""
+                                                ? "border-amber-400 bg-amber-50 font-bold text-cyprus-950"
+                                                : "border-sand-300 bg-white text-cyprus-900"
+                                            }`}
+                                          />
+                                        </td>
+                                      );
+                                    })}
+                                    <td className="py-1.5 px-2 text-center font-mono font-bold text-cyprus-950">
+                                      {previewFinal ?? "—"}
+                                    </td>
+                                    <td className="py-1.5 px-2 text-center text-[11px] font-semibold">
+                                      <span
+                                        className={
+                                          previewRemarks === "Passed"
+                                            ? "text-emerald-700"
+                                            : previewRemarks === "Failed"
+                                              ? "text-crimson-700"
+                                              : "text-sand-500"
+                                        }
+                                      >
+                                        {previewRemarks}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="submit"
+                          disabled={isSavingTransfereeGrades}
+                          className="px-4 py-2 rounded-xl bg-[#0F3D2E] hover:bg-[#0A2E22] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>
+                            {isSavingTransfereeGrades
+                              ? "Saving Transferee Grades..."
+                              : "Save Transferee Grades"}
+                          </span>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </form>
+              )}
             {isBatchPrinting ? (
               filteredSf9Reports.map((rep, idx) => (
                 <SF9CardSheet

@@ -503,6 +503,37 @@ export async function updateClassRecordHpsAndRecalculate(
 }
 
 /**
+ * Updates a Class Record's lock/submission status ('Active' | 'Locked' | 'Submitted')
+ * so announced or SF9-released grades cannot be accidentally edited.
+ */
+export async function updateClassRecordStatus(
+  recordId: string,
+  status: "Active" | "Locked" | "Submitted"
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { error } = await supabase
+      .from("class_records")
+      .update({
+        status,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", recordId);
+
+    if (error) {
+      console.error("Failed to update class record status:", error);
+      return { success: false, error: error.message };
+    }
+    return { success: true };
+  } catch (err) {
+    console.error("updateClassRecordStatus error:", err);
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Failed to update E-Class Record lock status.",
+    };
+  }
+}
+
+/**
  * Resets an existing Class Record to blank/0 Highest Possible Scores (5 WWs, 3 PTs, ST1/ST2/TE)
  * and deletes/clears all entered learner scores while keeping the canonical enrolled class roster.
  */

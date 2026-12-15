@@ -18,6 +18,7 @@ import type {
   SF9LearnerReport,
   SF9SubjectGradeRow,
   SF9MonthlyAttendanceCell,
+  SF9TransfereeSubjectGrades,
   Subject,
 } from "../types";
 
@@ -76,6 +77,46 @@ export interface ConsolidatedSectionData {
   learners: Learner[];
   sectionSubjects: SectionSubject[];
   reports: SF9LearnerReport[];
+}
+
+function computeSubjectFinalAndRemarks(
+  t1: number | null,
+  t2: number | null,
+  t3: number | null,
+  isOldShs: boolean
+): { finalGrade: number | null; remarks: string } {
+  if (t1 === null || t2 === null || t3 === null) {
+    return { finalGrade: null, remarks: "" };
+  }
+  const finalGrade = Math.round((t1 + t2 + t3) / 3);
+  const { remarks } = getSF9PerformanceDescriptor(finalGrade, isOldShs);
+  return { finalGrade, remarks };
+}
+
+function computeGeneralAverageAndRemarks(
+  rows: SF9SubjectGradeRow[],
+  variant: SF9TemplateVariant
+): { generalAverage: number | null; generalRemarks: string } {
+  const isOldShs = variant === "OLD_SHS";
+  const nonSubRows = rows.filter((r) => !r.isSubRow);
+  const allComplete = nonSubRows.length > 0 && nonSubRows.every((r) => r.finalGrade !== null);
+  if (!allComplete) {
+    return { generalAverage: null, generalRemarks: "" };
+  }
+
+  let generalAverage: number | null = null;
+  if (variant === "SSHS_ACADEMIC" || variant === "SSHS_TECHPRO") {
+    const totalW = nonSubRows.reduce((s, r) => s + (r.units || 1), 0);
+    const weightedSum = nonSubRows.reduce((s, r) => s + (r.finalGrade || 0) * (r.units || 1), 0);
+    generalAverage = totalW > 0 ? Math.round(weightedSum / totalW) : null;
+  } else {
+    generalAverage = Math.round(
+      nonSubRows.reduce((s, r) => s + (r.finalGrade || 0), 0) / nonSubRows.length
+    );
+  }
+
+  const { remarks: generalRemarks } = getSF9PerformanceDescriptor(generalAverage, isOldShs);
+  return { generalAverage, generalRemarks };
 }
 
 function normalizeText(value?: string | null): string {
@@ -207,8 +248,9 @@ export async function fetchConsolidatedSF9ForSection(
       .in("section_id", siblingIds),
     supabase
       .from("sf9_adviser_records")
-      .select("*")
-      .eq("section_id", section.id),
+      .select("*, learner:learners(id, lrn, full_name)")
+      .in("section_id", siblingIds)
+      .order("updated_at", { ascending: false }),
     supabase
       .from("daily_attendance_sessions")
       .select(`
@@ -265,11 +307,75 @@ export async function fetchConsolidatedSF9ForSection(
     gradesLookup.set(key, [...prev, ...(cr.grades || [])]);
   }
 
-  // Index adviser records by learner_id
-  const adviserRecMap = new Map<string, SF9AdviserRecord>();
-  ((adviserRecRes.data || []) as SF9AdviserRecord[]).forEach((rec) => {
-    adviserRecMap.set(rec.learner_id, rec);
-  });
+  // Index and merge adviser records across all sibling terms (T1/T2/T3) by learner_id, LRN, or full name
+  type AdviserRecordWithLearner = SF9AdviserRecord & {
+    learner?: { id: string; lrn: string; full_name: string } | null;
+  };
+  const allAdviserRecs = (adviserRecRes.data || []) as AdviserRecordWithLearner[];
+  const resolveAdviserRecordForLearner = (learner: Learner): SF9AdviserRecord | null => {
+    const cleanLrn = (learner.lrn || "").trim();
+    const normName = normalizeText(learner.full_name);
+
+    const matches = allAdviserRecs.filter((rec) => {
+      if (rec.learner_id === learner.id) return true;
+      if (cleanLrn && rec.learner?.lrn && rec.learner.lrn.trim() === cleanLrn) return true;
+      if (normName && rec.learner?.full_name && normalizeText(rec.learner.full_name) === normName) {
+        return true;
+      }
+      return false;
+    });
+
+    if (matches.length === 0) return null;
+
+    // Prefer current section's record first, then newest updated_at across sibling terms
+    const ordered = [...matches].sort((a, b) => {
+      const aCurr = a.section_id === section.id ? 1 : 0;
+      const bCurr = b.section_id === section.id ? 1 : 0;
+      if (bCurr !== aCurr) return bCurr - aCurr;
+      return (b.updated_at || "").localeCompare(a.updated_at || "");
+    });
+
+    const mergedAttendance: Record<string, SF9MonthlyAttendanceCell> = {};
+    const mergedManualGrades: Record<string, SF9TransfereeSubjectGrades> = {};
+    for (let i = ordered.length - 1; i >= 0; i--) {
+      const r = ordered[i];
+      if (!r) continue;
+      if (r.manual_attendance) {
+        Object.assign(mergedAttendance, r.manual_attendance);
+      }
+      if (r.manual_grades) {
+        for (const [k, v] of Object.entries(r.manual_grades)) {
+          mergedManualGrades[k] = { ...(mergedManualGrades[k] || {}), ...v };
+        }
+      }
+    }
+
+    const first = ordered[0]!;
+    const pickNonEmpty = (getter: (r: AdviserRecordWithLearner) => string | null | undefined) => {
+      for (const r of ordered) {
+        const val = getter(r);
+        if (val !== undefined && val !== null && val.trim() !== "") return val;
+      }
+      return null;
+    };
+
+    return {
+      id: first.id,
+      section_id: first.section_id,
+      learner_id: first.learner_id,
+      term1_remarks: pickNonEmpty((r) => r.term1_remarks),
+      term2_remarks: pickNonEmpty((r) => r.term2_remarks),
+      term3_remarks: pickNonEmpty((r) => r.term3_remarks),
+      admitted_to_grade: pickNonEmpty((r) => r.admitted_to_grade),
+      eligible_for_grade: pickNonEmpty((r) => r.eligible_for_grade),
+      transfer_school: pickNonEmpty((r) => r.transfer_school),
+      transfer_date: pickNonEmpty((r) => r.transfer_date),
+      manual_attendance: mergedAttendance,
+      manual_grades: mergedManualGrades,
+      updated_by: first.updated_by,
+      updated_at: first.updated_at,
+    };
+  };
 
   // Compute attendance sessions grouped by month key
   const sessions = (attendanceRes.data || []) as Array<{
@@ -283,11 +389,39 @@ export async function fetchConsolidatedSF9ForSection(
 
   // Build SF9 report per learner
   const reports: SF9LearnerReport[] = learners.map((learner) => {
+    const adviserRecord = resolveAdviserRecordForLearner(learner);
+    const isTransferee = learner.enrollment_status === "Transferred In";
+    const manualGrades = isTransferee ? adviserRecord?.manual_grades || {} : {};
+
     const getSubjectTermGrade = (subjectId: string, termNum: 1 | 2 | 3): number | null => {
       const list = gradesLookup.get(`${subjectId}_${termNum}`) || [];
       const row = matchGradeForLearner(list, learner);
       if (!row || row.transmuted_grade <= 0) return null;
+      // For transferees, an all-zero ECR row (default 60) means no scores were recorded in that term yet
+      if (
+        isTransferee &&
+        row.transmuted_grade <= 60 &&
+        Number(row.ww_total || 0) === 0 &&
+        Number(row.pt_total || 0) === 0 &&
+        Number(row.qa_score || 0) === 0
+      ) {
+        return null;
+      }
       return Math.round(row.transmuted_grade);
+    };
+
+    const resolveTransfereeGrade = (
+      rowKey: string,
+      termNum: 1 | 2 | 3,
+      ecrGrade: number | null
+    ): number | null => {
+      if (!isTransferee) return ecrGrade;
+      const termKey = termNum === 1 ? "t1" : termNum === 2 ? "t2" : "t3";
+      const override = manualGrades[rowKey]?.[termKey];
+      if (typeof override === "number" && Number.isFinite(override) && override >= 60 && override <= 100) {
+        return Math.round(override);
+      }
+      return ecrGrade;
     };
 
     const rows: SF9SubjectGradeRow[] = [];
@@ -302,30 +436,47 @@ export async function fetchConsolidatedSF9ForSection(
       );
 
       if (effComm || mabKom) {
-        const effT: [number | null, number | null, number | null] = [
+        const effEcrT: [number | null, number | null, number | null] = [
           effComm ? getSubjectTermGrade(effComm.subject_id, 1) : null,
           effComm ? getSubjectTermGrade(effComm.subject_id, 2) : null,
           effComm ? getSubjectTermGrade(effComm.subject_id, 3) : null,
         ];
-        const mabT: [number | null, number | null, number | null] = [
+        const mabEcrT: [number | null, number | null, number | null] = [
           mabKom ? getSubjectTermGrade(mabKom.subject_id, 1) : null,
           mabKom ? getSubjectTermGrade(mabKom.subject_id, 2) : null,
           mabKom ? getSubjectTermGrade(mabKom.subject_id, 3) : null,
         ];
 
-        const combT = [0, 1, 2].map((i) => {
+        const effT: [number | null, number | null, number | null] = [
+          effComm ? resolveTransfereeGrade(`sub-${effComm.subject_id}`, 1, effEcrT[0]) : null,
+          effComm ? resolveTransfereeGrade(`sub-${effComm.subject_id}`, 2, effEcrT[1]) : null,
+          effComm ? resolveTransfereeGrade(`sub-${effComm.subject_id}`, 3, effEcrT[2]) : null,
+        ];
+        const mabT: [number | null, number | null, number | null] = [
+          mabKom ? resolveTransfereeGrade(`sub-${mabKom.subject_id}`, 1, mabEcrT[0]) : null,
+          mabKom ? resolveTransfereeGrade(`sub-${mabKom.subject_id}`, 2, mabEcrT[1]) : null,
+          mabKom ? resolveTransfereeGrade(`sub-${mabKom.subject_id}`, 3, mabEcrT[2]) : null,
+        ];
+
+        const combEcrT = [0, 1, 2].map((i) => {
           const e = effT[i] ?? null;
           const m = mabT[i] ?? null;
           if (e !== null && m !== null) return Math.round((e + m) / 2);
           return e ?? m ?? null;
         });
 
-        const validComb = combT.filter((v): v is number => v !== null);
-        const finalComb =
-          validComb.length > 0
-            ? Math.round(validComb.reduce((a, b) => a + b, 0) / validComb.length)
-            : null;
-        const { remarks } = getSF9PerformanceDescriptor(finalComb, false);
+        const combT: [number | null, number | null, number | null] = [
+          resolveTransfereeGrade("sshs-comm-combined", 1, combEcrT[0] ?? null),
+          resolveTransfereeGrade("sshs-comm-combined", 2, combEcrT[1] ?? null),
+          resolveTransfereeGrade("sshs-comm-combined", 3, combEcrT[2] ?? null),
+        ];
+
+        const { finalGrade: finalComb, remarks } = computeSubjectFinalAndRemarks(
+          combT[0] ?? null,
+          combT[1] ?? null,
+          combT[2] ?? null,
+          false
+        );
 
         rows.push({
           key: "sshs-comm-combined",
@@ -333,9 +484,12 @@ export async function fetchConsolidatedSF9ForSection(
           label: "Effective Communication / Mabisang Komunikasyon",
           group: "Core",
           units: 6,
-          t1: combT[0] ?? null,
-          t2: combT[1] ?? null,
-          t3: combT[2] ?? null,
+          t1: combT[0],
+          t2: combT[1],
+          t3: combT[2],
+          ecrT1: combEcrT[0] ?? null,
+          ecrT2: combEcrT[1] ?? null,
+          ecrT3: combEcrT[2] ?? null,
           finalGrade: finalComb,
           remarks,
         });
@@ -352,6 +506,9 @@ export async function fetchConsolidatedSF9ForSection(
             t1: effT[0],
             t2: effT[1],
             t3: effT[2],
+            ecrT1: effEcrT[0],
+            ecrT2: effEcrT[1],
+            ecrT3: effEcrT[2],
             finalGrade: null,
             remarks: "",
           });
@@ -368,6 +525,9 @@ export async function fetchConsolidatedSF9ForSection(
             t1: mabT[0],
             t2: mabT[1],
             t3: mabT[2],
+            ecrT1: mabEcrT[0],
+            ecrT2: mabEcrT[1],
+            ecrT3: mabEcrT[2],
             finalGrade: null,
             remarks: "",
           });
@@ -377,13 +537,13 @@ export async function fetchConsolidatedSF9ForSection(
       // Remaining Core + Elective subjects
       for (const ss of sectionSubjects) {
         if (ss === effComm || ss === mabKom || !ss.subject) continue;
-        const t1 = getSubjectTermGrade(ss.subject_id, 1);
-        const t2 = getSubjectTermGrade(ss.subject_id, 2);
-        const t3 = getSubjectTermGrade(ss.subject_id, 3);
-        const valid = [t1, t2, t3].filter((v): v is number => v !== null);
-        const finalGrade =
-          valid.length > 0 ? Math.round(valid.reduce((a, b) => a + b, 0) / valid.length) : null;
-        const { remarks } = getSF9PerformanceDescriptor(finalGrade, false);
+        const ecrT1 = getSubjectTermGrade(ss.subject_id, 1);
+        const ecrT2 = getSubjectTermGrade(ss.subject_id, 2);
+        const ecrT3 = getSubjectTermGrade(ss.subject_id, 3);
+        const t1 = resolveTransfereeGrade(ss.subject_id, 1, ecrT1);
+        const t2 = resolveTransfereeGrade(ss.subject_id, 2, ecrT2);
+        const t3 = resolveTransfereeGrade(ss.subject_id, 3, ecrT3);
+        const { finalGrade, remarks } = computeSubjectFinalAndRemarks(t1, t2, t3, false);
 
         const isCore = ss.subject.category === "Core" || ss.curriculum_type === "SSHS Core";
         // Units in SF9 report show full-year units (e.g. 2/term -> 6; 4/term -> 12; elective -> 3 or 3*terms)
@@ -400,6 +560,9 @@ export async function fetchConsolidatedSF9ForSection(
           t1,
           t2,
           t3,
+          ecrT1,
+          ecrT2,
+          ecrT3,
           finalGrade,
           remarks,
         });
@@ -432,13 +595,13 @@ export async function fetchConsolidatedSF9ForSection(
 
       for (const ss of orderedSubjects) {
         if (!ss.subject) continue;
-        const t1 = getSubjectTermGrade(ss.subject_id, 1);
-        const t2 = getSubjectTermGrade(ss.subject_id, 2);
-        const t3 = getSubjectTermGrade(ss.subject_id, 3);
-        const valid = [t1, t2, t3].filter((v): v is number => v !== null);
-        const finalGrade =
-          valid.length > 0 ? Math.round(valid.reduce((a, b) => a + b, 0) / valid.length) : null;
-        const { remarks } = getSF9PerformanceDescriptor(finalGrade, isOldShs);
+        const ecrT1 = getSubjectTermGrade(ss.subject_id, 1);
+        const ecrT2 = getSubjectTermGrade(ss.subject_id, 2);
+        const ecrT3 = getSubjectTermGrade(ss.subject_id, 3);
+        const t1 = resolveTransfereeGrade(ss.subject_id, 1, ecrT1);
+        const t2 = resolveTransfereeGrade(ss.subject_id, 2, ecrT2);
+        const t3 = resolveTransfereeGrade(ss.subject_id, 3, ecrT3);
+        const { finalGrade, remarks } = computeSubjectFinalAndRemarks(t1, t2, t3, isOldShs);
 
         let group: SF9SubjectGradeRow["group"] = "JHS";
         if (isOldShs) {
@@ -461,35 +624,23 @@ export async function fetchConsolidatedSF9ForSection(
           t1,
           t2,
           t3,
+          ecrT1,
+          ecrT2,
+          ecrT3,
           finalGrade,
           remarks,
         });
       }
     }
 
-    // General Average (unit-weighted for SSHS, simple average for JHS / Old SHS)
-    const gradedRows = rows.filter((r) => !r.isSubRow && r.finalGrade !== null);
-    let generalAverage: number | null = null;
-    if (gradedRows.length > 0) {
-      if (variant === "SSHS_ACADEMIC" || variant === "SSHS_TECHPRO") {
-        const totalW = gradedRows.reduce((s, r) => s + (r.units || 1), 0);
-        const weightedSum = gradedRows.reduce((s, r) => s + (r.finalGrade || 0) * (r.units || 1), 0);
-        generalAverage = totalW > 0 ? Math.round(weightedSum / totalW) : null;
-      } else {
-        generalAverage = Math.round(
-          gradedRows.reduce((s, r) => s + (r.finalGrade || 0), 0) / gradedRows.length
-        );
-      }
-    }
+    // General Average (only when all included subjects have all 3 terms complete)
+    const { generalAverage, generalRemarks } = computeGeneralAverageAndRemarks(rows, variant);
 
     const totalUnits = rows
       .filter((r) => !r.isSubRow)
       .reduce((sum, r) => sum + (r.units || 0), 0);
 
-    const { remarks: generalRemarks } = getSF9PerformanceDescriptor(generalAverage, isOldShs);
-
     // Attendance summary across months (SF2 sessions + optional adviser manual override)
-    const adviserRecord = adviserRecMap.get(learner.id) || null;
     const manualAtt = adviserRecord?.manual_attendance || {};
     const attendanceByMonth: Record<string, SF9MonthlyAttendanceCell> = {};
 
@@ -587,30 +738,18 @@ export function filterSF9ReportByIncludedKeys(
   variant: SF9TemplateVariant,
   includedRowKeys: Set<string>
 ): SF9LearnerReport {
-  const isOldShs = variant === "OLD_SHS";
   const filteredRows = report.rows.filter((r) =>
     r.isSubRow ? includedRowKeys.has("sshs-comm-combined") : includedRowKeys.has(r.key)
   );
 
-  const gradedRows = filteredRows.filter((r) => !r.isSubRow && r.finalGrade !== null);
-  let generalAverage: number | null = null;
-  if (gradedRows.length > 0) {
-    if (variant === "SSHS_ACADEMIC" || variant === "SSHS_TECHPRO") {
-      const totalW = gradedRows.reduce((s, r) => s + (r.units || 1), 0);
-      const weightedSum = gradedRows.reduce((s, r) => s + (r.finalGrade || 0) * (r.units || 1), 0);
-      generalAverage = totalW > 0 ? Math.round(weightedSum / totalW) : null;
-    } else {
-      generalAverage = Math.round(
-        gradedRows.reduce((s, r) => s + (r.finalGrade || 0), 0) / gradedRows.length
-      );
-    }
-  }
+  const { generalAverage, generalRemarks } = computeGeneralAverageAndRemarks(
+    filteredRows,
+    variant
+  );
 
   const totalUnits = filteredRows
     .filter((r) => !r.isSubRow)
     .reduce((sum, r) => sum + (r.units || 0), 0);
-
-  const { remarks: generalRemarks } = getSF9PerformanceDescriptor(generalAverage, isOldShs);
 
   return {
     ...report,
@@ -632,27 +771,33 @@ export async function saveSF9AdviserRecord(payload: {
   transfer_school?: string | null;
   transfer_date?: string | null;
   manual_attendance?: Record<string, SF9MonthlyAttendanceCell>;
+  manual_grades?: Record<string, SF9TransfereeSubjectGrades>;
   updated_by: string;
 }): Promise<SF9AdviserRecord> {
+  const upsertRow: Record<string, unknown> = {
+    section_id: payload.sectionId,
+    learner_id: payload.learnerId,
+    term1_remarks: payload.term1_remarks ?? null,
+    term2_remarks: payload.term2_remarks ?? null,
+    term3_remarks: payload.term3_remarks ?? null,
+    admitted_to_grade: payload.admitted_to_grade ?? null,
+    eligible_for_grade: payload.eligible_for_grade ?? null,
+    transfer_school: payload.transfer_school ?? null,
+    transfer_date: payload.transfer_date || null,
+    updated_by: payload.updated_by,
+    updated_at: new Date().toISOString(),
+  };
+
+  if (payload.manual_attendance !== undefined) {
+    upsertRow.manual_attendance = payload.manual_attendance;
+  }
+  if (payload.manual_grades !== undefined) {
+    upsertRow.manual_grades = payload.manual_grades;
+  }
+
   const { data, error } = await supabase
     .from("sf9_adviser_records")
-    .upsert(
-      {
-        section_id: payload.sectionId,
-        learner_id: payload.learnerId,
-        term1_remarks: payload.term1_remarks ?? null,
-        term2_remarks: payload.term2_remarks ?? null,
-        term3_remarks: payload.term3_remarks ?? null,
-        admitted_to_grade: payload.admitted_to_grade ?? null,
-        eligible_for_grade: payload.eligible_for_grade ?? null,
-        transfer_school: payload.transfer_school ?? null,
-        transfer_date: payload.transfer_date || null,
-        manual_attendance: payload.manual_attendance ?? {},
-        updated_by: payload.updated_by,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "section_id,learner_id" }
-    )
+    .upsert(upsertRow, { onConflict: "section_id,learner_id" })
     .select()
     .single();
 

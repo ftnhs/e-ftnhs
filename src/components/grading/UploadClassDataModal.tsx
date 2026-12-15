@@ -16,9 +16,9 @@ import {
   assignOptimalECRLearners,
   importECRToClass,
   inferCurriculumFromECR,
-  matchSectionFromMetadata,
   matchSubjectFromMetadata,
   matchTeacherFromMetadata,
+  resolveBestSectionForECR,
   type ECRLearnerMatchInfo,
 } from "../../services/classImportService";
 import { fetchLearnersBySection } from "../../services/classManagementService";
@@ -216,12 +216,13 @@ export const UploadClassDataModal: React.FC<UploadClassDataModalProps> = ({
       }
 
       const ecr = parsed.ecr;
+      const resolvedSection = await resolveBestSectionForECR(
+        sections,
+        ecr,
+        defaultSectionId
+      );
       const matchedSec =
-        matchSectionFromMetadata(
-          sections,
-          ecr.metadata.gradeLevel,
-          ecr.metadata.sectionName
-        ) ||
+        resolvedSection.section ||
         sections.find((s) => s.id === defaultSectionId) ||
         sections[0];
 
@@ -956,25 +957,32 @@ export const UploadClassDataModal: React.FC<UploadClassDataModalProps> = ({
                                   {sectionLearners.length === 0 ? (
                                     <span className="text-sand-500 italic">New from file</span>
                                   ) : aiMatch ? (
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="text-cyprus-900 font-medium">
-                                        {aiMatch.learner.full_name}
-                                      </span>
-                                      <span
-                                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
-                                          aiMatch.matchReason === "lrn"
-                                            ? "bg-emerald-100 text-emerald-800"
+                                    <div className="flex flex-col">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="text-cyprus-900 font-medium">
+                                          {aiMatch.learner.full_name}
+                                        </span>
+                                        <span
+                                          className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
+                                            aiMatch.matchReason === "lrn"
+                                              ? "bg-emerald-100 text-emerald-800"
+                                              : aiMatch.matchReason === "exact"
+                                                ? "bg-cyprus-100 text-cyprus-800"
+                                                : "bg-amber-100 text-amber-800"
+                                          }`}
+                                        >
+                                          {aiMatch.matchReason === "lrn"
+                                            ? "LRN"
                                             : aiMatch.matchReason === "exact"
-                                              ? "bg-cyprus-100 text-cyprus-800"
-                                              : "bg-amber-100 text-amber-800"
-                                        }`}
-                                      >
-                                        {aiMatch.matchReason === "lrn"
-                                          ? "LRN"
-                                          : aiMatch.matchReason === "exact"
-                                            ? "Exact"
-                                            : `AI ${Math.round(aiMatch.score * 100)}%`}
-                                      </span>
+                                              ? "Exact"
+                                              : `AI ${Math.round(aiMatch.score * 100)}%`}
+                                        </span>
+                                      </div>
+                                      {aiMatch.learner.lrn && (
+                                        <span className="text-[10px] font-mono text-sand-500">
+                                          LRN: {aiMatch.learner.lrn}
+                                        </span>
+                                      )}
                                     </div>
                                   ) : (
                                     <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-semibold">

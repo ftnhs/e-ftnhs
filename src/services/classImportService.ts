@@ -66,6 +66,7 @@ export function matchSectionFromMetadata(
   const candidates = pool.length > 0 ? pool : sections;
 
   const targetSec = normalizeAlphaNum(sectionName);
+  const targetCompact = targetSec.replace(/\s+/g, "");
   if (!targetSec) return candidates[0] || null;
 
   let best: Section | null = null;
@@ -73,18 +74,36 @@ export function matchSectionFromMetadata(
 
   for (const sec of candidates) {
     const secNorm = normalizeAlphaNum(sec.section_name);
+    const secCompact = secNorm.replace(/\s+/g, "");
     const trackNorm = normalizeAlphaNum(sec.track_strand);
+    const trackCompact = trackNorm.replace(/\s+/g, "");
     let score = 0;
 
     if (secNorm === targetSec) {
       score = 1.0;
+    } else if (secCompact && secCompact === targetCompact) {
+      score = 0.98;
     } else if (secNorm.includes(targetSec) || targetSec.includes(secNorm)) {
       score = 0.9;
+    } else if (
+      secCompact.length >= 3 &&
+      targetCompact.length >= 3 &&
+      (secCompact.includes(targetCompact) || targetCompact.includes(secCompact))
+    ) {
+      score = 0.86;
     } else if (trackNorm && (trackNorm.includes(targetSec) || targetSec.includes(trackNorm))) {
+      score = 0.78;
+    } else if (
+      trackCompact.length >= 3 &&
+      targetCompact.length >= 3 &&
+      (trackCompact.includes(targetCompact) || targetCompact.includes(trackCompact))
+    ) {
       score = 0.75;
     } else {
       const targetTokens = new Set(targetSec.split(" ").filter(Boolean));
-      const secTokens = secNorm.split(" ").filter(Boolean);
+      const secTokens = Array.from(
+        new Set([...secNorm.split(" "), ...trackNorm.split(" ")].filter(Boolean))
+      );
       const overlap = secTokens.filter((t) => targetTokens.has(t)).length;
       if (overlap > 0) {
         score = overlap / Math.max(targetTokens.size, secTokens.length);
@@ -102,6 +121,157 @@ export function matchSectionFromMetadata(
   }
 
   return bestScore >= 0.45 ? best : candidates[0] || null;
+}
+
+/**
+ * AI-assisted section resolver for ECR uploads: combines metadata matching
+ * (compact/space-insensitive section & track matching) with live learner roster
+ * verification (LRNs + optimal name matching) across candidate sections.
+ */
+export async function resolveBestSectionForECR(
+  sections: Section[],
+  ecr: ECRParseResult,
+  fallbackSectionId?: string
+): Promise<{
+  section: Section | null;
+  matchedCount: number;
+  totalSource: number;
+  switchedByRoster: boolean;
+}> {
+  if (sections.length === 0) {
+    return { section: null, matchedCount: 0, totalSource: 0, switchedByRoster: false };
+  }
+
+  const metaMatch =
+    matchSectionFromMetadata(
+      sections,
+      ecr.metadata.gradeLevel,
+      ecr.metadata.sectionName
+    ) ||
+    sections.find((s) => s.id === fallbackSectionId) ||
+    sections[0] ||
+    null;
+
+  const primarySheet =
+    ecr.terms.find((t) => t.hasScores && t.students.length > 0) ||
+    ecr.terms.find((t) => t.students.length > 0);
+  const sourceStudents: Array<{
+    fullName: string;
+    gender: "Male" | "Female";
+    lrn?: string | null;
+    isValidOfficialLrn?: boolean;
+  }> = primarySheet
+    ? primarySheet.students
+    : ecr.roster.map((r) => ({
+        fullName: r.fullName,
+        gender: r.gender,
+        lrn: r.lrn,
+        isValidOfficialLrn: r.isValidOfficialLrn,
+      }));
+
+  if (sourceStudents.length === 0) {
+    return { section: metaMatch, matchedCount: 0, totalSource: 0, switchedByRoster: false };
+  }
+
+  const targetGrade = extractGradeNumber(ecr.metadata.gradeLevel);
+  const gradePool = targetGrade
+    ? sections.filter((s) => s.grade_level === targetGrade)
+    : sections;
+  const candidateSections = gradePool.length > 0 ? gradePool : sections;
+
+  try {
+    const { data, error } = await supabase
+      .from("learners")
+      .select("*")
+      .in(
+        "section_id",
+        candidateSections.map((s) => s.id)
+      )
+      .in("enrollment_status", ["Enrolled", "Transferred In"]);
+
+    if (error || !data || data.length === 0) {
+      return {
+        section: metaMatch,
+        matchedCount: 0,
+        totalSource: sourceStudents.length,
+        switchedByRoster: false,
+      };
+    }
+
+    const bySection = new Map<string, Learner[]>();
+    for (const row of data as Learner[]) {
+      const list = bySection.get(row.section_id) || [];
+      list.push(row);
+      bySection.set(row.section_id, list);
+    }
+
+    const evalSection = (sec: Section) => {
+      const roster = bySection.get(sec.id) || [];
+      if (roster.length === 0) {
+        return { sec, matchCount: 0, lrnCount: 0, avgScore: 0 };
+      }
+      const m = assignOptimalECRLearners(sourceStudents, roster);
+      let lrnCount = 0;
+      let scoreSum = 0;
+      for (const info of m.values()) {
+        if (info.matchReason === "lrn") lrnCount++;
+        scoreSum += info.score;
+      }
+      return {
+        sec,
+        matchCount: m.size,
+        lrnCount,
+        avgScore: m.size > 0 ? scoreSum / m.size : 0,
+      };
+    };
+
+    const evaluated = candidateSections.map(evalSection);
+    evaluated.sort((a, b) => {
+      if (b.matchCount !== a.matchCount) return b.matchCount - a.matchCount;
+      if (b.lrnCount !== a.lrnCount) return b.lrnCount - a.lrnCount;
+      return b.avgScore - a.avgScore;
+    });
+
+    const best = evaluated[0];
+    const metaEval = metaMatch
+      ? evaluated.find((e) => e.sec.id === metaMatch.id) || evalSection(metaMatch)
+      : null;
+
+    if (!best || best.matchCount === 0) {
+      return {
+        section: metaMatch,
+        matchedCount: metaEval?.matchCount || 0,
+        totalSource: sourceStudents.length,
+        switchedByRoster: false,
+      };
+    }
+
+    const metaCount = metaEval?.matchCount || 0;
+    const shouldSwitch =
+      !metaMatch ||
+      (best.sec.id !== metaMatch.id &&
+        (metaCount === 0 ||
+          best.matchCount >= metaCount + 2 ||
+          (best.matchCount / sourceStudents.length >= 0.5 &&
+            metaCount / sourceStudents.length < 0.35)));
+
+    const chosen = shouldSwitch ? best.sec : metaMatch;
+    const chosenCount = shouldSwitch ? best.matchCount : metaCount;
+
+    return {
+      section: chosen,
+      matchedCount: chosenCount,
+      totalSource: sourceStudents.length,
+      switchedByRoster: Boolean(metaMatch && chosen.id !== metaMatch.id),
+    };
+  } catch {
+    return {
+      section: metaMatch,
+      matchedCount: 0,
+      totalSource: sourceStudents.length,
+      switchedByRoster: false,
+    };
+  }
 }
 
 export function matchSubjectFromMetadata(
@@ -315,11 +485,10 @@ export function assignOptimalECRLearners(
 
   // Pass 1: Lock exact LRN matches first
   sourceStudents.forEach((st, idx) => {
-    if (!st.isValidOfficialLrn || !st.lrn) return;
-    const clean = st.lrn.trim();
-    if (!clean) return;
+    const clean = (st.lrn || "").replace(/\D/g, "");
+    if (clean.length < 10 || (!st.isValidOfficialLrn && clean.length !== 12)) return;
     const byLrn = learners.find(
-      (l) => !usedLearners.has(l.id) && l.lrn.trim() === clean
+      (l) => !usedLearners.has(l.id) && l.lrn.replace(/\D/g, "") === clean
     );
     if (byLrn) {
       usedSource.add(idx);
@@ -798,6 +967,13 @@ export async function importECRToClass(opts: ImportECROptions): Promise<ImportEC
       .eq("section_id", slot.sectionId)
       .eq("term_number", termNum)
       .maybeSingle();
+
+    const existingStatus = (existingCR as ClassRecord | null)?.status;
+    if (existingStatus === "Locked") {
+      throw new Error(
+        `Term ${termNum} E-Class Record for ${targetSubject.subject_name} is currently LOCKED to protect announced/SF9 grades. Unlock it first before importing.`
+      );
+    }
 
     let recordId = (existingCR as ClassRecord | null)?.id;
     const baseRecordFields: Record<string, unknown> = {

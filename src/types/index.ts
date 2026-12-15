@@ -667,6 +667,12 @@ export interface SF9MonthlyAttendanceCell {
   absent: number | null;
 }
 
+export interface SF9TransfereeSubjectGrades {
+  t1?: number | null;
+  t2?: number | null;
+  t3?: number | null;
+}
+
 export interface SF9AdviserRecord {
   id: string;
   section_id: string;
@@ -679,6 +685,7 @@ export interface SF9AdviserRecord {
   transfer_school?: string | null;
   transfer_date?: string | null;
   manual_attendance?: Record<string, SF9MonthlyAttendanceCell>;
+  manual_grades?: Record<string, SF9TransfereeSubjectGrades>;
   updated_by?: string | null;
   updated_at?: string;
 }
@@ -694,6 +701,9 @@ export interface SF9SubjectGradeRow {
   t1: number | null;
   t2: number | null;
   t3: number | null;
+  ecrT1?: number | null;
+  ecrT2?: number | null;
+  ecrT3?: number | null;
   finalGrade: number | null;
   remarks: string;
 }

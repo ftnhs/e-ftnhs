@@ -196,7 +196,7 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
     selectedClass && (isSuperAdmin || selectedClass.adviser_id === currentUser.id)
   );
   const canUploadSF1 = Boolean(
-    selectedClass && (isSuperAdmin || (currentUser.role === "Adviser" && selectedClass.adviser_id === currentUser.id))
+    selectedClass && (isSuperAdmin || selectedClass.adviser_id === currentUser.id)
   );
 
   const loadSectionDetails = useCallback(async (section: Section) => {
@@ -319,7 +319,7 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
     if (!selectedClass) return;
 
     if (!canUploadSF1) {
-      setBulkError("Only Super Admin and users with the Adviser role can bulk-populate learners for this section.");
+      setBulkError("Only Super Admin and the assigned Class Adviser can bulk-populate learners for this section.");
       return;
     }
 
@@ -385,7 +385,7 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
       if (result.kind === "sf1") {
         if (!canUploadSF1) {
           setBulkError(
-            "Only Super Admin and Class Advisers (with Adviser role) can upload SF1 files to populate section learners."
+            "Only Super Admin and the assigned Class Adviser can upload SF1 files to populate section learners."
           );
           return;
         }
