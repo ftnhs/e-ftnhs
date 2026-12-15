@@ -663,8 +663,8 @@ export interface SectionSubject {
 
 export interface SF9MonthlyAttendanceCell {
   classDays: number;
-  present: number;
-  absent: number;
+  present: number | null;
+  absent: number | null;
 }
 
 export interface SF9AdviserRecord {
@@ -708,8 +708,8 @@ export interface SF9LearnerReport {
   adviserRecord: SF9AdviserRecord | null;
   attendanceByMonth: Record<string, SF9MonthlyAttendanceCell>;
   totalClassDays: number;
-  totalPresent: number;
-  totalAbsent: number;
+  totalPresent: number | null;
+  totalAbsent: number | null;
 }
 
 export interface COTObservation {

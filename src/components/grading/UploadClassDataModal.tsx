@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import type {
   AcademicTerm,
   ClassRecord,
   CurriculumType,
+  Learner,
   Profile,
   Section,
   Subject,
@@ -12,12 +13,15 @@ import {
   type ECRParseResult,
 } from "../../services/ecrParserService";
 import {
+  assignOptimalECRLearners,
   importECRToClass,
   inferCurriculumFromECR,
   matchSectionFromMetadata,
   matchSubjectFromMetadata,
   matchTeacherFromMetadata,
+  type ECRLearnerMatchInfo,
 } from "../../services/classImportService";
+import { fetchLearnersBySection } from "../../services/classManagementService";
 import {
   getDescriptorBadgeClass,
   getSF9PerformanceDescriptor,
@@ -107,7 +111,59 @@ export const UploadClassDataModal: React.FC<UploadClassDataModalProps> = ({
   const [isImporting, setIsImporting] = useState<boolean>(false);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [sectionLearners, setSectionLearners] = useState<Learner[]>([]);
+  const [isLoadingRoster, setIsLoadingRoster] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activeItem =
+    queuedItems.find((item) => item.id === activeItemId) || queuedItems[0] || null;
+  const activeSectionId = activeItem?.sectionId || "";
+
+  useEffect(() => {
+    if (!isOpen || !activeSectionId) {
+      setSectionLearners([]);
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingRoster(true);
+    fetchLearnersBySection(activeSectionId)
+      .then((rows) => {
+        if (!cancelled) {
+          setSectionLearners(
+            rows.filter(
+              (l) =>
+                l.enrollment_status === "Enrolled" ||
+                l.enrollment_status === "Transferred In"
+            )
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSectionLearners([]);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingRoster(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, activeSectionId]);
+
+  const previewTermSheet = useMemo(() => {
+    if (!activeItem) return null;
+    return (
+      activeItem.ecr.terms.find((t) => t.termNumber === activeItem.previewTerm) ||
+      activeItem.ecr.terms[0] ||
+      null
+    );
+  }, [activeItem]);
+
+  const aiMatchMap = useMemo(() => {
+    if (!previewTermSheet || sectionLearners.length === 0) {
+      return new Map<number, ECRLearnerMatchInfo>();
+    }
+    return assignOptimalECRLearners(previewTermSheet.students, sectionLearners);
+  }, [previewTermSheet, sectionLearners]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -318,6 +374,9 @@ export const UploadClassDataModal: React.FC<UploadClassDataModalProps> = ({
           curriculumType: item.curriculumType,
           unitsPerTerm: item.unitsPerTerm,
           selectedTermNumbers: item.selectedTerms,
+          preferredTermNumber: item.selectedTerms.includes(item.previewTerm)
+            ? item.previewTerm
+            : item.selectedTerms[0],
           syTerms,
           currentUser,
           isPrivileged,
@@ -361,9 +420,6 @@ export const UploadClassDataModal: React.FC<UploadClassDataModalProps> = ({
   };
 
   if (!isOpen) return null;
-
-  const activeItem =
-    queuedItems.find((item) => item.id === activeItemId) || queuedItems[0] || null;
 
   const activeSection = activeItem
     ? sections.find((s) => s.id === activeItem.sectionId) || null
@@ -820,82 +876,148 @@ export const UploadClassDataModal: React.FC<UploadClassDataModalProps> = ({
                 )}
               </div>
 
-              {/* Preview Table for Active Term */}
+              {/* AI-Assisted Match & Preview Table for Active Term */}
               {(() => {
-                const previewTermSheet =
-                  activeItem.ecr.terms.find((t) => t.termNumber === activeItem.previewTerm) ||
-                  activeItem.ecr.terms[0];
                 if (!previewTermSheet) return null;
+                const parsedCount = previewTermSheet.students.length;
+                const matchedCount = aiMatchMap.size;
+                const aiFuzzyCount = Array.from(aiMatchMap.values()).filter(
+                  (m) => m.matchReason === "ai-fuzzy"
+                ).length;
+                const unmatchedCount =
+                  sectionLearners.length > 0 ? Math.max(0, parsedCount - matchedCount) : 0;
+
                 return (
-                  <div className="border border-sand-200 rounded-xl overflow-x-auto max-h-60">
-                    <table className="w-full text-left border-collapse text-[11px]">
-                      <thead className="bg-sand-100 sticky top-0 border-b border-sand-200 font-bold text-cyprus-900">
-                        <tr>
-                          <th className="py-2 px-2.5">#</th>
-                          <th className="py-2 px-2.5 sticky left-0 bg-sand-100 z-10 border-r border-sand-200">
-                            Learner Name
-                          </th>
-                          <th className="py-2 px-2.5">Sex</th>
-                          <th className="py-2 px-2.5 text-center">WW Total</th>
-                          <th className="py-2 px-2.5 text-center">PT Total</th>
-                          <th className="py-2 px-2.5 text-center">ST 1</th>
-                          <th className="py-2 px-2.5 text-center">ST 2</th>
-                          <th className="py-2 px-2.5 text-center">TE</th>
-                          <th className="py-2 px-2.5 text-center">EX PS</th>
-                          <th className="py-2 px-2.5 text-center">Initial Grade</th>
-                          <th className="py-2 px-2.5 text-center">Term Grade</th>
-                          <th className="py-2 px-2.5 text-center">Descriptor</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-sand-200">
-                        {previewTermSheet.students.map((st, idx) => {
-                          const wwTot = st.wwScores.reduce((a, b) => a + b, 0);
-                          const ptTot = st.ptScores.reduce((a, b) => a + b, 0);
-                          const descriptor = getSF9PerformanceDescriptor(
-                            st.computedTransmutedGrade,
-                            isOldShsCurriculum(activeItem.curriculumType)
-                          ).descriptor;
-                          return (
-                            <tr key={`${st.fullName}-${idx}`} className="group hover:bg-sand-50">
-                              <td className="py-1.5 px-2.5 font-mono text-sand-600">{idx + 1}</td>
-                              <td className="py-1.5 px-2.5 font-semibold text-cyprus-900 sticky left-0 bg-white group-hover:bg-sand-50 z-10 whitespace-nowrap border-r border-sand-200">
-                                {st.fullName}
-                              </td>
-                              <td className="py-1.5 px-2.5">{st.gender === "Male" ? "M" : "F"}</td>
-                              <td className="py-1.5 px-2.5 text-center font-mono">{wwTot}</td>
-                              <td className="py-1.5 px-2.5 text-center font-mono">{ptTot}</td>
-                              <td className="py-1.5 px-2.5 text-center font-mono">
-                                {st.exBreakdown?.st1 ?? "—"}
-                              </td>
-                              <td className="py-1.5 px-2.5 text-center font-mono">
-                                {st.exBreakdown?.st2 ?? "—"}
-                              </td>
-                              <td className="py-1.5 px-2.5 text-center font-mono">
-                                {st.exBreakdown?.te ?? "—"}
-                              </td>
-                              <td className="py-1.5 px-2.5 text-center font-mono">
-                                {st.qaScore.toFixed(2)}
-                              </td>
-                              <td className="py-1.5 px-2.5 text-center font-mono">
-                                {st.computedInitialGrade.toFixed(2)}
-                              </td>
-                              <td className="py-1.5 px-2.5 text-center font-mono font-bold text-cyprus-950">
-                                {st.computedTransmutedGrade}
-                              </td>
-                              <td className="py-1.5 px-2.5 text-center">
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap ${getDescriptorBadgeClass(
-                                    st.computedTransmutedGrade
-                                  )}`}
-                                >
-                                  {descriptor}
-                                </span>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sand-200 bg-sand-50 px-3 py-2 text-[11px]">
+                      <div className="flex items-center gap-2 text-cyprus-900 font-semibold">
+                        <Sparkles className="w-3.5 h-3.5 text-crimson-600 shrink-0" />
+                        <span>
+                          AI-Assisted Auto-Fill &amp; Roster Alignment:{" "}
+                          {isLoadingRoster ? (
+                            "Checking enrolled class roster..."
+                          ) : sectionLearners.length > 0 ? (
+                            <>
+                              <strong>{matchedCount}</strong> / {parsedCount} uploaded rows
+                              matched to enrolled learners
+                              {aiFuzzyCount > 0 ? ` (${aiFuzzyCount} fuzzy/initial resolved)` : ""}
+                            </>
+                          ) : (
+                            `${parsedCount} uploaded learners ready (no enrolled roster in section yet)`
+                          )}
+                        </span>
+                      </div>
+                      {sectionLearners.length > 0 && unmatchedCount > 0 && (
+                        <span className="text-amber-700 font-semibold">
+                          {unmatchedCount} row{unmatchedCount > 1 ? "s" : ""} unmatched
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="border border-sand-200 rounded-xl overflow-x-auto max-h-60">
+                      <table className="w-full text-left border-collapse text-[11px]">
+                        <thead className="bg-sand-100 sticky top-0 border-b border-sand-200 font-bold text-cyprus-900">
+                          <tr>
+                            <th className="py-2 px-2.5">#</th>
+                            <th className="py-2 px-2.5 sticky left-0 bg-sand-100 z-10 border-r border-sand-200">
+                              Uploaded ECR Name
+                            </th>
+                            <th className="py-2 px-2.5 whitespace-nowrap">
+                              Matched Class Learner (AI)
+                            </th>
+                            <th className="py-2 px-2.5">Sex</th>
+                            <th className="py-2 px-2.5 text-center">WW Total</th>
+                            <th className="py-2 px-2.5 text-center">PT Total</th>
+                            <th className="py-2 px-2.5 text-center">ST 1</th>
+                            <th className="py-2 px-2.5 text-center">ST 2</th>
+                            <th className="py-2 px-2.5 text-center">TE</th>
+                            <th className="py-2 px-2.5 text-center">EX PS</th>
+                            <th className="py-2 px-2.5 text-center">Initial Grade</th>
+                            <th className="py-2 px-2.5 text-center">Term Grade</th>
+                            <th className="py-2 px-2.5 text-center">Descriptor</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-sand-200">
+                          {previewTermSheet.students.map((st, idx) => {
+                            const wwTot = st.wwScores.reduce((a, b) => a + b, 0);
+                            const ptTot = st.ptScores.reduce((a, b) => a + b, 0);
+                            const descriptor = getSF9PerformanceDescriptor(
+                              st.computedTransmutedGrade,
+                              isOldShsCurriculum(activeItem.curriculumType)
+                            ).descriptor;
+                            const aiMatch = aiMatchMap.get(idx);
+                            return (
+                              <tr key={`${st.fullName}-${idx}`} className="group hover:bg-sand-50">
+                                <td className="py-1.5 px-2.5 font-mono text-sand-600">{idx + 1}</td>
+                                <td className="py-1.5 px-2.5 font-semibold text-cyprus-900 sticky left-0 bg-white group-hover:bg-sand-50 z-10 whitespace-nowrap border-r border-sand-200">
+                                  {st.fullName}
+                                </td>
+                                <td className="py-1.5 px-2.5 whitespace-nowrap">
+                                  {sectionLearners.length === 0 ? (
+                                    <span className="text-sand-500 italic">New from file</span>
+                                  ) : aiMatch ? (
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-cyprus-900 font-medium">
+                                        {aiMatch.learner.full_name}
+                                      </span>
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
+                                          aiMatch.matchReason === "lrn"
+                                            ? "bg-emerald-100 text-emerald-800"
+                                            : aiMatch.matchReason === "exact"
+                                              ? "bg-cyprus-100 text-cyprus-800"
+                                              : "bg-amber-100 text-amber-800"
+                                        }`}
+                                      >
+                                        {aiMatch.matchReason === "lrn"
+                                          ? "LRN"
+                                          : aiMatch.matchReason === "exact"
+                                            ? "Exact"
+                                            : `AI ${Math.round(aiMatch.score * 100)}%`}
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-semibold">
+                                      Unmatched
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-1.5 px-2.5">{st.gender === "Male" ? "M" : "F"}</td>
+                                <td className="py-1.5 px-2.5 text-center font-mono">{wwTot}</td>
+                                <td className="py-1.5 px-2.5 text-center font-mono">{ptTot}</td>
+                                <td className="py-1.5 px-2.5 text-center font-mono">
+                                  {st.exBreakdown?.st1 ?? "—"}
+                                </td>
+                                <td className="py-1.5 px-2.5 text-center font-mono">
+                                  {st.exBreakdown?.st2 ?? "—"}
+                                </td>
+                                <td className="py-1.5 px-2.5 text-center font-mono">
+                                  {st.exBreakdown?.te ?? "—"}
+                                </td>
+                                <td className="py-1.5 px-2.5 text-center font-mono">
+                                  {st.qaScore.toFixed(2)}
+                                </td>
+                                <td className="py-1.5 px-2.5 text-center font-mono">
+                                  {st.computedInitialGrade.toFixed(2)}
+                                </td>
+                                <td className="py-1.5 px-2.5 text-center font-mono font-bold text-cyprus-950">
+                                  {st.computedTransmutedGrade}
+                                </td>
+                                <td className="py-1.5 px-2.5 text-center">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap ${getDescriptorBadgeClass(
+                                      st.computedTransmutedGrade
+                                    )}`}
+                                  >
+                                    {descriptor}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 );
               })()}

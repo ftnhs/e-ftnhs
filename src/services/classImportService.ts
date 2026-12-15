@@ -287,6 +287,107 @@ function matchExistingLearner(
   return bestScore >= 0.78 ? best : undefined;
 }
 
+export interface ECRLearnerMatchInfo {
+  learner: Learner;
+  score: number;
+  matchReason: "lrn" | "exact" | "ai-fuzzy";
+}
+
+/**
+ * Performs optimal 1-to-1 AI-assisted bipartite matching between parsed ECR rows
+ * and enrolled section learners using official LRNs, structured DepEd name disambiguation,
+ * middle-initial compatibility, and gender tie-breaking so no learner steals another's match.
+ */
+export function assignOptimalECRLearners(
+  sourceStudents: Array<{
+    fullName: string;
+    gender: "Male" | "Female";
+    lrn?: string | null;
+    isValidOfficialLrn?: boolean;
+  }>,
+  learners: Learner[]
+): Map<number, ECRLearnerMatchInfo> {
+  const result = new Map<number, ECRLearnerMatchInfo>();
+  if (sourceStudents.length === 0 || learners.length === 0) return result;
+
+  const usedSource = new Set<number>();
+  const usedLearners = new Set<string>();
+
+  // Pass 1: Lock exact LRN matches first
+  sourceStudents.forEach((st, idx) => {
+    if (!st.isValidOfficialLrn || !st.lrn) return;
+    const clean = st.lrn.trim();
+    if (!clean) return;
+    const byLrn = learners.find(
+      (l) => !usedLearners.has(l.id) && l.lrn.trim() === clean
+    );
+    if (byLrn) {
+      usedSource.add(idx);
+      usedLearners.add(byLrn.id);
+      result.set(idx, { learner: byLrn, score: 1, matchReason: "lrn" });
+    }
+  });
+
+  // Pass 2: Score every remaining (source, learner) candidate pair and solve globally 1-to-1
+  const candidates: Array<{
+    srcIdx: number;
+    learner: Learner;
+    rawScore: number;
+    rankedScore: number;
+  }> = [];
+
+  for (let srcIdx = 0; srcIdx < sourceStudents.length; srcIdx++) {
+    if (usedSource.has(srcIdx)) continue;
+    const st = sourceStudents[srcIdx];
+    if (!st) continue;
+
+    for (const learner of learners) {
+      if (usedLearners.has(learner.id)) continue;
+      const rawScore = scorePersonNameMatch(learner.full_name, st.fullName);
+      if (rawScore < 0.72) continue;
+      const genderBonus = learner.gender === st.gender ? 0.015 : 0;
+      candidates.push({
+        srcIdx,
+        learner,
+        rawScore,
+        rankedScore: Math.min(1, rawScore + genderBonus),
+      });
+    }
+  }
+
+  candidates.sort((a, b) => {
+    if (Math.abs(b.rankedScore - a.rankedScore) > 1e-6) {
+      return b.rankedScore - a.rankedScore;
+    }
+    if (Math.abs(b.rawScore - a.rawScore) > 1e-6) {
+      return b.rawScore - a.rawScore;
+    }
+    return a.learner.full_name.localeCompare(b.learner.full_name, undefined, {
+      sensitivity: "base",
+    });
+  });
+
+  for (const cand of candidates) {
+    if (usedSource.has(cand.srcIdx) || usedLearners.has(cand.learner.id)) continue;
+    usedSource.add(cand.srcIdx);
+    usedLearners.add(cand.learner.id);
+    const st = sourceStudents[cand.srcIdx];
+    const isExact =
+      cand.rawScore >= 0.99 ||
+      Boolean(
+        st &&
+          st.fullName.trim().toLowerCase() === cand.learner.full_name.trim().toLowerCase()
+      );
+    result.set(cand.srcIdx, {
+      learner: cand.learner,
+      score: cand.rawScore,
+      matchReason: isExact ? "exact" : "ai-fuzzy",
+    });
+  }
+
+  return result;
+}
+
 export interface ImportSF1Options {
   sf1: SF1ParseResult;
   targetSection: Section;
@@ -531,6 +632,7 @@ export interface ImportECROptions {
   curriculumType: CurriculumType;
   unitsPerTerm: number;
   selectedTermNumbers: Array<1 | 2 | 3>;
+  preferredTermNumber?: 1 | 2 | 3;
   syTerms: AcademicTerm[];
   currentUser: Profile;
   isPrivileged: boolean;
@@ -558,6 +660,7 @@ export async function importECRToClass(opts: ImportECROptions): Promise<ImportEC
     curriculumType,
     unitsPerTerm,
     selectedTermNumbers,
+    preferredTermNumber,
     syTerms,
     currentUser,
     isPrivileged,
@@ -840,18 +943,17 @@ export async function importECRToClass(opts: ImportECROptions): Promise<ImportEC
     const rowsToInsert: Array<Record<string, unknown>> = [];
     const updates: Array<{ id: string; payload: Record<string, unknown> }> = [];
     const matchedLearnerIds = new Set<string>();
+    const optimalMatchMap = hasManagedRoster
+      ? assignOptimalECRLearners(sourceStudents, managedRoster)
+      : new Map<number, ECRLearnerMatchInfo>();
     const now = new Date().toISOString();
     let matchedSourceCount = 0;
 
-    for (const st of sourceStudents) {
+    for (let srcIdx = 0; srcIdx < sourceStudents.length; srcIdx++) {
+      const st = sourceStudents[srcIdx];
+      if (!st) continue;
       const matchedLearner = hasManagedRoster
-        ? matchExistingLearner(
-            managedRoster,
-            st.fullName,
-            st.lrn,
-            st.isValidOfficialLrn,
-            matchedLearnerIds
-          )
+        ? optimalMatchMap.get(srcIdx)?.learner
         : undefined;
 
       // Strictly forbid adding un-enrolled duplicate students when Class Management already holds learners
@@ -1067,7 +1169,17 @@ export async function importECRToClass(opts: ImportECROptions): Promise<ImportEC
     studentsProcessed = Math.max(studentsProcessed, matchedSourceCount + enrolledExtras);
     importedTerms.push(termNum);
 
-    if (!primaryRecord || (termSheet?.hasScores && primaryRecord.term_number === 3)) {
+    const isPreferredTerm = preferredTermNumber
+      ? termNum === preferredTermNumber
+      : false;
+    const shouldRefreshPrimary =
+      !primaryRecord ||
+      isPreferredTerm ||
+      (!preferredTermNumber &&
+        Boolean(termSheet?.hasScores) &&
+        primaryRecord.term_number === 3);
+
+    if (shouldRefreshPrimary) {
       const { data: fullCR } = await supabase
         .from("class_records")
         .select(`

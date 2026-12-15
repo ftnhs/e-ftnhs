@@ -517,20 +517,41 @@ export async function fetchConsolidatedSF9ForSection(
     }
 
     let totalClassDays = 0;
-    let totalPresent = 0;
-    let totalAbsent = 0;
+    let totalPresentSum = 0;
+    let totalAbsentSum = 0;
+    let hasAnyPresent = false;
+    let hasAnyAbsent = false;
 
     for (const mKey of SF9_MONTH_KEYS) {
       const override = manualAtt[mKey];
       const sf2 = sf2MonthTotals.get(mKey);
       const classDays = override?.classDays ?? (sf2 ? sf2.classDays : DEFAULT_SF9_CLASS_DAYS[mKey] ?? 0);
-      const present = override?.present ?? (sf2 ? sf2.present : 0);
-      const absent = override?.absent ?? Math.max(0, classDays - present);
+      const present: number | null =
+        override?.present !== undefined && override?.present !== null
+          ? override.present
+          : sf2
+            ? sf2.present
+            : null;
+      const absent: number | null =
+        override?.absent !== undefined && override?.absent !== null
+          ? override.absent
+          : sf2 && present !== null
+            ? Math.max(0, classDays - present)
+            : null;
       attendanceByMonth[mKey] = { classDays, present, absent };
       totalClassDays += classDays;
-      totalPresent += present;
-      totalAbsent += absent;
+      if (present !== null) {
+        totalPresentSum += present;
+        hasAnyPresent = true;
+      }
+      if (absent !== null) {
+        totalAbsentSum += absent;
+        hasAnyAbsent = true;
+      }
     }
+
+    const totalPresent = hasAnyPresent ? totalPresentSum : null;
+    const totalAbsent = hasAnyAbsent ? totalAbsentSum : null;
 
     return {
       learner,

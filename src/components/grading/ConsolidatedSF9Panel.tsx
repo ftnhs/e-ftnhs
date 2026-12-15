@@ -466,10 +466,10 @@ const SF9CardSheet: React.FC<{
                 </td>
                 {SF9_MONTH_KEYS.map((m) => (
                   <td key={m} className="py-1 px-0.5 border-r border-black tabular-nums">
-                    {attendanceByMonth[m]?.present ?? 0}
+                    {attendanceByMonth[m]?.present ?? ""}
                   </td>
                 ))}
-                <td className="py-1 px-1 font-bold tabular-nums">{totalPresent}</td>
+                <td className="py-1 px-1 font-bold tabular-nums">{totalPresent ?? ""}</td>
               </tr>
               <tr>
                 <td className="py-1 px-1 text-left font-normal border-r border-black leading-tight">
@@ -477,10 +477,10 @@ const SF9CardSheet: React.FC<{
                 </td>
                 {SF9_MONTH_KEYS.map((m) => (
                   <td key={m} className="py-1 px-0.5 border-r border-black tabular-nums">
-                    {attendanceByMonth[m]?.absent ?? 0}
+                    {attendanceByMonth[m]?.absent ?? ""}
                   </td>
                 ))}
-                <td className="py-1 px-1 font-bold tabular-nums">{totalAbsent}</td>
+                <td className="py-1 px-1 font-bold tabular-nums">{totalAbsent ?? ""}</td>
               </tr>
             </tbody>
           </table>

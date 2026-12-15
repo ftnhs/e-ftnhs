@@ -101,6 +101,11 @@ export const ClassesEcrSf9View: React.FC = () => {
   const scoreSaveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const hpsSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingGradesRef = useRef<Record<string, StudentGrade>>({});
+  const latestRecordRef = useRef<ClassRecord | null>(null);
+
+  useEffect(() => {
+    latestRecordRef.current = selectedRecord;
+  }, [selectedRecord]);
 
   // Modals & prefill state
   const [isCreateRecordOpen, setIsCreateRecordOpen] = useState<boolean>(false);
@@ -113,6 +118,68 @@ export const ClassesEcrSf9View: React.FC = () => {
     curriculumType?: CurriculumType;
   }>({});
 
+  const recalculateGradeRows = useCallback(
+    (record: ClassRecord, rows: StudentGrade[]): StudentGrade[] => {
+      const exMaxScores = record.ex_max_scores ?? [0, 0, 0];
+      const effectiveQaMax = record.qa_weight > 0 ? record.qa_max_score || 100 : 0;
+
+      return rows
+        .map((g) => {
+          const paddedWW = record.ww_max_scores.map((_, idx) => Number(g.ww_scores[idx]) || 0);
+          const paddedPT = record.pt_max_scores.map((_, idx) => Number(g.pt_scores[idx]) || 0);
+          const stEx = [
+            Number(g.ex_scores?.[0]) || 0,
+            Number(g.ex_scores?.[1]) || 0,
+            Number(g.ex_scores?.[2]) || 0,
+          ];
+          const calc = computeStudentRowGrades(
+            paddedWW,
+            paddedPT,
+            g.qa_score,
+            record.ww_max_scores,
+            record.pt_max_scores,
+            effectiveQaMax,
+            record.ww_weight,
+            record.pt_weight,
+            record.qa_weight,
+            stEx,
+            exMaxScores
+          );
+          const nextQaScore =
+            calc.examBreakdown && (exMaxScores.some((m) => m > 0) || stEx.some((s) => s > 0))
+              ? calc.examBreakdown.exPS
+              : g.qa_score;
+
+          return {
+            ...g,
+            ww_scores: paddedWW,
+            pt_scores: paddedPT,
+            ex_scores: stEx,
+            qa_score: nextQaScore,
+            ww_total: calc.wwTotal,
+            ww_percentage_score: calc.wwPS,
+            ww_weighted_score: calc.wwWS,
+            pt_total: calc.ptTotal,
+            pt_percentage_score: calc.ptPS,
+            pt_weighted_score: calc.ptWS,
+            qa_percentage_score: calc.qaPS,
+            qa_weighted_score: calc.qaWS,
+            initial_grade: calc.initialGrade,
+            transmuted_grade: calc.transmutedGrade,
+            remarks: calc.remarks,
+          };
+        })
+        .sort((a, b) =>
+          (a.student_name || "")
+            .trim()
+            .localeCompare((b.student_name || "").trim(), undefined, {
+              sensitivity: "base",
+            })
+        );
+    },
+    []
+  );
+
   const loadDetailedRecordWithEnrolledRoster = useCallback(
     async (recordId: string, fallbackRecord?: ClassRecord) => {
       if (fallbackRecord) {
@@ -121,6 +188,7 @@ export const ClassesEcrSf9View: React.FC = () => {
           setTimeout(() => setSyncNotice(null), 4000);
           return;
         }
+        latestRecordRef.current = fallbackRecord;
         setSelectedRecord(fallbackRecord);
         setActiveTermNumber(fallbackRecord.term_number);
       }
@@ -132,20 +200,21 @@ export const ClassesEcrSf9View: React.FC = () => {
         setTimeout(() => setSyncNotice(null), 4000);
         return;
       }
+      latestRecordRef.current = target;
       setSelectedRecord(target);
       setActiveTermNumber(target.term_number);
       if (detailed && profile?.id && detailed.teacher_id === profile.id) {
         try {
           const syncRes = await syncEnrolledLearnersToClassRecord(detailed);
-          setGrades(syncRes.grades);
+          setGrades(recalculateGradeRows(target, syncRes.grades));
           return;
         } catch (syncErr) {
           console.error("Auto-sync enrolled learners failed:", syncErr);
         }
       }
-      setGrades(detailed?.grades || []);
+      setGrades(recalculateGradeRows(target, detailed?.grades || []));
     },
-    [profile?.id]
+    [profile?.id, recalculateGradeRows]
   );
 
   const loadData = useCallback(async () => {
@@ -330,7 +399,7 @@ export const ClassesEcrSf9View: React.FC = () => {
   const handleSyncLearnersToActiveECR = async () => {
     if (!selectedRecord || selectedRecord.teacher_id !== profile?.id) return;
     const res = await syncEnrolledLearnersToClassRecord(selectedRecord);
-    setGrades(res.grades);
+    setGrades(recalculateGradeRows(selectedRecord, res.grades));
     setSyncNotice(
       res.addedCount > 0
         ? `Synced ${res.addedCount} enrolled learners from Class Management into this E-Class Record.`
@@ -430,9 +499,13 @@ export const ClassesEcrSf9View: React.FC = () => {
     scoreSaveTimersRef.current[gradeId] = setTimeout(() => {
       const latest = pendingGradesRef.current[gradeId];
       if (!latest) return;
+      const activeRec =
+        latestRecordRef.current && latestRecordRef.current.id === recordSnapshot.id
+          ? latestRecordRef.current
+          : recordSnapshot;
       void updateStudentGradeRecord(
         gradeId,
-        recordSnapshot,
+        activeRec,
         latest.ww_scores,
         latest.pt_scores,
         latest.qa_score,
@@ -451,52 +524,6 @@ export const ClassesEcrSf9View: React.FC = () => {
     if (!selectedRecord || selectedRecord.teacher_id !== profile?.id) return;
     const effectiveQaMax = selectedRecord.qa_weight > 0 ? 100 : 0;
 
-    const nextGrades: StudentGrade[] = grades.map((g) => {
-      const paddedWW = nextWwMax.map((_, idx) => Number(g.ww_scores[idx]) || 0);
-      const paddedPT = nextPtMax.map((_, idx) => Number(g.pt_scores[idx]) || 0);
-      const stEx = [
-        Number(g.ex_scores?.[0]) || 0,
-        Number(g.ex_scores?.[1]) || 0,
-        Number(g.ex_scores?.[2]) || 0,
-      ];
-      const calc = computeStudentRowGrades(
-        paddedWW,
-        paddedPT,
-        g.qa_score,
-        nextWwMax,
-        nextPtMax,
-        effectiveQaMax,
-        selectedRecord.ww_weight,
-        selectedRecord.pt_weight,
-        selectedRecord.qa_weight,
-        stEx,
-        nextExMax
-      );
-      const nextQaScore =
-        calc.examBreakdown && (nextExMax.some((m) => m > 0) || stEx.some((s) => s > 0))
-          ? calc.examBreakdown.exPS
-          : g.qa_score;
-
-      return {
-        ...g,
-        ww_scores: paddedWW,
-        pt_scores: paddedPT,
-        ex_scores: stEx,
-        qa_score: nextQaScore,
-        ww_total: calc.wwTotal,
-        ww_percentage_score: calc.wwPS,
-        ww_weighted_score: calc.wwWS,
-        pt_total: calc.ptTotal,
-        pt_percentage_score: calc.ptPS,
-        pt_weighted_score: calc.ptWS,
-        qa_percentage_score: calc.qaPS,
-        qa_weighted_score: calc.qaWS,
-        initial_grade: calc.initialGrade,
-        transmuted_grade: calc.transmutedGrade,
-        remarks: calc.remarks,
-      };
-    });
-
     const nextRecord: ClassRecord = {
       ...selectedRecord,
       ww_max_scores: nextWwMax,
@@ -505,6 +532,9 @@ export const ClassesEcrSf9View: React.FC = () => {
       qa_max_score: effectiveQaMax,
     };
 
+    const nextGrades: StudentGrade[] = recalculateGradeRows(nextRecord, grades);
+
+    latestRecordRef.current = nextRecord;
     setSelectedRecord(nextRecord);
     setRecords((prev) => prev.map((r) => (r.id === nextRecord.id ? nextRecord : r)));
     setGrades(nextGrades);
@@ -621,13 +651,29 @@ export const ClassesEcrSf9View: React.FC = () => {
     }
   };
 
-  // Group by Gender
+  // Group by Gender (always sorted alphabetically A-Z by learner name)
   const maleStudents = useMemo(() => {
-    return grades.filter((g) => g.gender ==="Male");
+    return grades
+      .filter((g) => g.gender === "Male")
+      .sort((a, b) =>
+        (a.student_name || "")
+          .trim()
+          .localeCompare((b.student_name || "").trim(), undefined, {
+            sensitivity: "base",
+          })
+      );
   }, [grades]);
 
   const femaleStudents = useMemo(() => {
-    return grades.filter((g) => g.gender ==="Female");
+    return grades
+      .filter((g) => g.gender === "Female")
+      .sort((a, b) =>
+        (a.student_name || "")
+          .trim()
+          .localeCompare((b.student_name || "").trim(), undefined, {
+            sensitivity: "base",
+          })
+      );
   }, [grades]);
 
   return (
@@ -982,6 +1028,7 @@ export const ClassesEcrSf9View: React.FC = () => {
                       step="any"
                       disabled={!canEditActiveRecord}
                       value={st.ww_scores[idx] ?? 0}
+                      onFocus={(e) => e.currentTarget.select()}
                       onChange={(e) =>
                         handleScoreChange(st.id, "ww", idx, parseFloat(e.target.value) || 0)
                       }
@@ -1009,6 +1056,7 @@ export const ClassesEcrSf9View: React.FC = () => {
                       step="any"
                       disabled={!canEditActiveRecord}
                       value={st.pt_scores[idx] ?? 0}
+                      onFocus={(e) => e.currentTarget.select()}
                       onChange={(e) =>
                         handleScoreChange(st.id, "pt", idx, parseFloat(e.target.value) || 0)
                       }
@@ -1035,6 +1083,7 @@ export const ClassesEcrSf9View: React.FC = () => {
                     step="any"
                     disabled={!canEditActiveRecord || selectedRecord.qa_weight <= 0}
                     value={stEx[0] ?? 0}
+                    onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) =>
                       handleScoreChange(st.id, "ex", 0, parseFloat(e.target.value) || 0)
                     }
@@ -1049,6 +1098,7 @@ export const ClassesEcrSf9View: React.FC = () => {
                     step="any"
                     disabled={!canEditActiveRecord || selectedRecord.qa_weight <= 0}
                     value={stEx[1] ?? 0}
+                    onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) =>
                       handleScoreChange(st.id, "ex", 1, parseFloat(e.target.value) || 0)
                     }
@@ -1063,6 +1113,7 @@ export const ClassesEcrSf9View: React.FC = () => {
                     step="any"
                     disabled={!canEditActiveRecord || selectedRecord.qa_weight <= 0}
                     value={stEx[2] ?? 0}
+                    onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) =>
                       handleScoreChange(st.id, "ex", 2, parseFloat(e.target.value) || 0)
                     }
@@ -1292,6 +1343,7 @@ export const ClassesEcrSf9View: React.FC = () => {
                             disabled={!canEditActiveRecord}
                             value={max === 0 ? "" : max}
                             placeholder="0"
+                            onFocus={(e) => e.currentTarget.select()}
                             onChange={(e) =>
                               handleHpsChange("ww", idx, parseFloat(e.target.value) || 0)
                             }
@@ -1316,6 +1368,7 @@ export const ClassesEcrSf9View: React.FC = () => {
                             disabled={!canEditActiveRecord}
                             value={max === 0 ? "" : max}
                             placeholder="0"
+                            onFocus={(e) => e.currentTarget.select()}
                             onChange={(e) =>
                               handleHpsChange("pt", idx, parseFloat(e.target.value) || 0)
                             }
@@ -1341,6 +1394,7 @@ export const ClassesEcrSf9View: React.FC = () => {
                           value={st1Hps === 0 ? "" : st1Hps}
                           placeholder="0"
                           title={`Summative Test 1 HPS (${stdExamHps.isShs ? "SHS standard: 30" : "JHS standard: 25"})`}
+                          onFocus={(e) => e.currentTarget.select()}
                           onChange={(e) =>
                             handleHpsChange("ex", 0, parseFloat(e.target.value) || 0)
                           }
@@ -1356,6 +1410,7 @@ export const ClassesEcrSf9View: React.FC = () => {
                           value={st2Hps === 0 ? "" : st2Hps}
                           placeholder="0"
                           title={`Summative Test 2 HPS (${stdExamHps.isShs ? "SHS standard: 30" : "JHS standard: 25"})`}
+                          onFocus={(e) => e.currentTarget.select()}
                           onChange={(e) =>
                             handleHpsChange("ex", 1, parseFloat(e.target.value) || 0)
                           }
@@ -1371,6 +1426,7 @@ export const ClassesEcrSf9View: React.FC = () => {
                           value={teHps === 0 ? "" : teHps}
                           placeholder="0"
                           title={`Term Examination HPS (${stdExamHps.isShs ? "SHS standard: 60" : "JHS standard: 50"})`}
+                          onFocus={(e) => e.currentTarget.select()}
                           onChange={(e) =>
                             handleHpsChange("ex", 2, parseFloat(e.target.value) || 0)
                           }
@@ -1532,9 +1588,7 @@ export const ClassesEcrSf9View: React.FC = () => {
             await loadData();
             setRefreshVersion((v) => v + 1);
             if (primaryRecord) {
-              setSelectedRecord(primaryRecord);
-              setGrades(primaryRecord.grades || []);
-              setActiveTermNumber(primaryRecord.term_number);
+              await loadDetailedRecordWithEnrolledRoster(primaryRecord.id, primaryRecord);
               setActiveTab("ecr");
             }
             setSyncNotice(message);

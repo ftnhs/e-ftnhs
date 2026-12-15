@@ -89,19 +89,27 @@ export function hydrateGradesWithExamState(
 ): StudentGrade[] {
   const local = readLocalExamFallback(recordId);
   const byKey = local.gradesByKey || {};
-  return grades.map((g) => {
-    if (Array.isArray(g.ex_scores) && g.ex_scores.length >= 3) {
-      return { ...g, ex_scores: normalizeTriple(g.ex_scores) };
-    }
-    const localMatch =
-      byKey[g.id] ||
-      (g.learner_id ? byKey[`learner:${g.learner_id}`] : undefined) ||
-      byKey[`name:${g.student_name.trim().toLowerCase()}`];
-    return {
-      ...g,
-      ex_scores: normalizeTriple(localMatch),
-    };
-  });
+  return grades
+    .map((g) => {
+      if (Array.isArray(g.ex_scores) && g.ex_scores.length >= 3) {
+        return { ...g, ex_scores: normalizeTriple(g.ex_scores) };
+      }
+      const localMatch =
+        byKey[g.id] ||
+        (g.learner_id ? byKey[`learner:${g.learner_id}`] : undefined) ||
+        byKey[`name:${g.student_name.trim().toLowerCase()}`];
+      return {
+        ...g,
+        ex_scores: normalizeTriple(localMatch),
+      };
+    })
+    .sort((a, b) =>
+      (a.student_name || "")
+        .trim()
+        .localeCompare((b.student_name || "").trim(), undefined, {
+          sensitivity: "base",
+        })
+    );
 }
 
 export function hydrateRecordWithExamState(record: ClassRecord): ClassRecord {
@@ -691,7 +699,8 @@ export async function syncEnrolledLearnersToClassRecord(
       supabase
         .from("student_grades")
         .select("*")
-        .eq("class_record_id", record.id),
+        .eq("class_record_id", record.id)
+        .order("student_name", { ascending: true }),
     ]);
 
     const existingList = (existingGrades || []) as StudentGrade[];
@@ -703,7 +712,7 @@ export async function syncEnrolledLearnersToClassRecord(
     }>;
 
     if (enrolledList.length === 0) {
-      return { addedCount: 0, grades: existingList };
+      return { addedCount: 0, grades: hydrateGradesWithExamState(record.id, existingList) };
     }
 
     const scoreMagnitude = (g: StudentGrade) =>

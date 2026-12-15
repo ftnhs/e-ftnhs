@@ -494,29 +494,45 @@ function fuzzyTokenSimilarity(rawA: string, rawB: string): number {
 
 const NAME_SUFFIXES = new Set(["jr", "sr", "ii", "iii", "iv", "v"]);
 
-function splitCommaStructuredName(raw: string): {
+interface StructuredNameCandidate {
   surnameJoined: string;
   givenTokens: string[];
   middleToken: string;
-} | null {
-  if (!raw.includes(",")) return null;
-  const parts = raw
+  splitMiddlePenalty: number;
+}
+
+function buildStructuredNameCandidates(raw: string): StructuredNameCandidate[] {
+  const cleaned = raw
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
-    .split(",")
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (parts.length < 2) return null;
+    .trim();
+
+  let parts: string[] = [];
+  if (cleaned.includes(",")) {
+    parts = cleaned
+      .split(",")
+      .map((p) => p.trim())
+      .filter(Boolean);
+  } else {
+    // Handle common Excel typo where "." was typed instead of "," after surname (e.g. "NARISMA. FRANZ R.")
+    const periodSurnameMatch = cleaned.match(/^([a-z0-9'-]+)\.\s+(.+)$/i);
+    if (periodSurnameMatch && periodSurnameMatch[1] && periodSurnameMatch[2]) {
+      parts = [periodSurnameMatch[1].trim(), periodSurnameMatch[2].trim()];
+    }
+  }
+
+  if (parts.length < 2) return [];
 
   const surnameJoined = normalizeNameToken(parts[0] ?? "");
-  const givenWords = (parts[1] ?? "")
+  const afterSurnameWords = (parts[1] ?? "")
     .replace(/\./g, " ")
     .split(/\s+/)
     .map(normalizeNameToken)
     .filter((w) => w && !NAME_SUFFIXES.has(w));
 
-  let middleToken = "";
+  if (!surnameJoined || afterSurnameWords.length === 0) return [];
+
   if (parts.length >= 3) {
     const midWords = parts
       .slice(2)
@@ -525,18 +541,67 @@ function splitCommaStructuredName(raw: string): {
       .split(/\s+/)
       .map(normalizeNameToken)
       .filter((w) => w && !NAME_SUFFIXES.has(w));
-    if (midWords.length > 0) {
-      middleToken = midWords.join("");
-    }
+    return [
+      {
+        surnameJoined,
+        givenTokens: afterSurnameWords,
+        middleToken: midWords.join(""),
+        splitMiddlePenalty: 0,
+      },
+    ];
+  }
+
+  const candidates: StructuredNameCandidate[] = [];
+  const lastWord = afterSurnameWords[afterSurnameWords.length - 1] ?? "";
+
+  if (afterSurnameWords.length >= 2 && lastWord.length === 1) {
+    // Trailing single-letter middle initial (e.g. "ASNA, KENT JAY R.")
+    candidates.push({
+      surnameJoined,
+      givenTokens: afterSurnameWords.slice(0, -1),
+      middleToken: lastWord,
+      splitMiddlePenalty: 0,
+    });
   } else {
-    const lastGiven = givenWords[givenWords.length - 1];
-    if (givenWords.length >= 2 && lastGiven && lastGiven.length === 1) {
-      middleToken = givenWords.pop() || "";
+    candidates.push({
+      surnameJoined,
+      givenTokens: afterSurnameWords,
+      middleToken: "",
+      splitMiddlePenalty: 0,
+    });
+    // Also support 1-comma "SURNAME, FIRSTNAME MIDDLENAME" (e.g. "ASNA, KENT JAY REMPERAS")
+    if (afterSurnameWords.length >= 2) {
+      candidates.push({
+        surnameJoined,
+        givenTokens: afterSurnameWords.slice(0, -1),
+        middleToken: lastWord,
+        splitMiddlePenalty: 0.015,
+      });
     }
   }
 
-  if (!surnameJoined || givenWords.length === 0) return null;
-  return { surnameJoined, givenTokens: givenWords, middleToken };
+  return candidates;
+}
+
+function scoreStructuredPair(a: StructuredNameCandidate, b: StructuredNameCandidate): number {
+  const surnameSim = fuzzyTokenSimilarity(a.surnameJoined, b.surnameJoined);
+  const { maxScore: givenSim } = scoreTokenLists(a.givenTokens, b.givenTokens);
+
+  // Prevent sibling false positives when surnames match but given names clearly differ
+  if (surnameSim < 0.68 || givenSim < 0.72) {
+    return Math.min(0.58, (surnameSim + givenSim) / 2);
+  }
+
+  let base: number;
+  if (a.middleToken && b.middleToken) {
+    const midSim = fuzzyTokenSimilarity(a.middleToken, b.middleToken);
+    base = 0.44 * surnameSim + 0.46 * givenSim + 0.1 * midSim;
+    if (midSim === 0) base = Math.max(0, base - 0.08);
+  } else {
+    base = 0.47 * surnameSim + 0.51 * givenSim;
+  }
+
+  return Math.max(0, base - a.splitMiddlePenalty - b.splitMiddlePenalty);
 }
 
 function scoreTokenLists(listA: string[], listB: string[]): { totalSim: number; maxScore: number; minScore: number } {
@@ -585,23 +650,17 @@ export function scorePersonNameMatch(nameA?: string | null, nameB?: string | nul
   if (!normA || !normB) return 0;
   if (normA === normB) return 1.0;
 
-  const structA = splitCommaStructuredName(nameA);
-  const structB = splitCommaStructuredName(nameB);
-  if (structA && structB) {
-    const surnameSim = fuzzyTokenSimilarity(structA.surnameJoined, structB.surnameJoined);
-    const { maxScore: givenSim } = scoreTokenLists(structA.givenTokens, structB.givenTokens);
-
-    // Prevent sibling false positives when surnames match but given names clearly differ
-    if (surnameSim < 0.68 || givenSim < 0.72) {
-      return Math.min(0.58, (surnameSim + givenSim) / 2);
+  const candsA = buildStructuredNameCandidates(nameA);
+  const candsB = buildStructuredNameCandidates(nameB);
+  if (candsA.length > 0 && candsB.length > 0) {
+    let bestScore = 0;
+    for (const ca of candsA) {
+      for (const cb of candsB) {
+        const s = scoreStructuredPair(ca, cb);
+        if (s > bestScore) bestScore = s;
+      }
     }
-
-    if (structA.middleToken && structB.middleToken) {
-      const midSim = fuzzyTokenSimilarity(structA.middleToken, structB.middleToken);
-      const base = 0.44 * surnameSim + 0.46 * givenSim + 0.1 * midSim;
-      return midSim === 0 ? Math.max(0, base - 0.06) : base;
-    }
-    return 0.48 * surnameSim + 0.52 * givenSim;
+    return bestScore;
   }
 
   // Fallback for unstructured ("First M. Last") vs comma-separated names
