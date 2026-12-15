@@ -177,7 +177,7 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
   const designationsList =
     role ==="Non-Teaching"
       ? NON_TEACHING_DESIGNATIONS
-      : role ==="Teacher"
+      : role ==="Teacher" || role ==="Adviser"
         ? TEACHING_DESIGNATIONS
         : ADMIN_DESIGNATIONS;
 
@@ -292,6 +292,7 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
                 className="w-full py-2 px-3 rounded-lg border border-sand-300 bg-white text-sm font-semibold text-cyprus-900 focus-visible:ring-2 focus-visible:ring-crimson-600"
               >
                 <option value="Teacher">Teacher (Instructional Faculty)</option>
+                <option value="Adviser">Adviser (Class Adviser &amp; SF9 Printing)</option>
                 <option value="Non-Teaching">Non-Teaching Personnel (Staff)</option>
                 <option value="School Head">School Head / Principal</option>
                 <option value="Super Admin">Super Administrator</option>

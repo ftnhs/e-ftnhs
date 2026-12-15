@@ -81,14 +81,14 @@ export function getModuleById(id: ModuleId): NavModuleDef | undefined {
 }
 
 export function getRoutePathForModule(id: ModuleId, role?: string): string {
-  if (id === "M1" && (role === "Teacher" || role === "Non-Teaching")) {
+  if (id === "M1" && (role === "Teacher" || role === "Adviser" || role === "Non-Teaching")) {
     return "/my-profile";
   }
   return MODULE_PATHS[id] || "/";
 }
 
 export function getModuleTitleForRole(id: ModuleId, role?: string): string {
-  if (id === "M1" && (role === "Teacher" || role === "Non-Teaching")) {
+  if (id === "M1" && (role === "Teacher" || role === "Adviser" || role === "Non-Teaching")) {
     return "My Profile";
   }
   return getModuleById(id)?.name || "e-FTNHS Portal";

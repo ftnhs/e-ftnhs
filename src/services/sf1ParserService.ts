@@ -7,6 +7,7 @@
  * Enforces CWE-1236 formula injection neutralization on every text field.
  */
 
+import * as XLSX from "xlsx";
 import { parseCSV, sanitizeSpreadsheetValue } from "./fileSanitizer";
 import type { EnrollmentStatus } from "../types";
 
@@ -149,7 +150,7 @@ function inferEnrollmentStatusFromRemarks(remarks: string | null): EnrollmentSta
 
 function extractSF1Metadata(rows: string[][]): SF1ParseResult["metadata"] {
   const metadata: SF1ParseResult["metadata"] = {};
-  const topRows = rows.slice(0, 8);
+  const topRows = rows.slice(0, 10);
   for (const row of topRows) {
     for (let c = 0; c < row.length; c++) {
       const cell = (row[c] || "").trim();
@@ -176,6 +177,38 @@ function extractSF1Metadata(rows: string[][]): SF1ParseResult["metadata"] {
       }
     }
   }
+
+  // Extract Class Adviser name from SF1 footer ("Prepared by;" -> row below, or above "(Signature of Adviser...)")
+  for (let r = Math.max(0, rows.length - 25); r < rows.length; r++) {
+    const row = rows[r] || [];
+    for (let c = 0; c < row.length; c++) {
+      const cell = (row[c] || "").trim().toLowerCase();
+      if (cell.startsWith("prepared by")) {
+        for (let offset = 1; offset <= 3; offset++) {
+          const below = rows[r + offset];
+          if (!below) continue;
+          const candidate = cleanPersonName(below[c] || below[c + 1] || "");
+          if (candidate && !/signature|bosy|eosy|date/i.test(candidate)) {
+            metadata.adviserName = candidate;
+            break;
+          }
+        }
+      } else if (cell.includes("signature of adviser")) {
+        for (let offset = 1; offset <= 4; offset++) {
+          const above = rows[r - offset];
+          if (!above) continue;
+          const candidate = cleanPersonName(above[c] || above[c + 1] || "");
+          if (candidate && !/prepared by|registered|male|female/i.test(candidate)) {
+            metadata.adviserName = candidate;
+            break;
+          }
+        }
+      }
+      if (metadata.adviserName) break;
+    }
+    if (metadata.adviserName) break;
+  }
+
   return metadata;
 }
 
@@ -388,6 +421,239 @@ export function parseSF1Matrix(rawRows: unknown[][]): SF1ParseResult {
   };
 }
 
+export function normalizePersonNameForMatch(raw: string): string {
+  return String(raw || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[.,]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeNameToken(token: string): string {
+  return token
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function phoneticNormalize(token: string): string {
+  return normalizeNameToken(token)
+    .replace(/ph/g, "f")
+    .replace(/k/g, "c")
+    .replace(/qu/g, "c")
+    .replace(/z/g, "s")
+    .replace(/y/g, "i")
+    .replace(/(.)\1+/g, "$1");
+}
+
+function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const prev = new Array<number>(b.length + 1);
+  const curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      const up = (prev[j] ?? 0) + 1;
+      const left = (curr[j - 1] ?? 0) + 1;
+      const diag = (prev[j - 1] ?? 0) + cost;
+      curr[j] = Math.min(up, left, diag);
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j] ?? 0;
+  }
+  return prev[b.length] ?? 0;
+}
+
+function fuzzyTokenSimilarity(rawA: string, rawB: string): number {
+  const a = normalizeNameToken(rawA);
+  const b = normalizeNameToken(rawB);
+  if (!a || !b) return 0;
+  if (a === b) return 1.0;
+
+  // Allow single-letter initial match against full word (e.g. "R" vs "Rollon")
+  if (a.length === 1 || b.length === 1) {
+    return a[0] === b[0] ? 0.92 : 0;
+  }
+
+  const maxLen = Math.max(a.length, b.length);
+  const rawSim = Math.max(0, 1 - levenshteinDistance(a, b) / maxLen);
+
+  const pa = phoneticNormalize(a);
+  const pb = phoneticNormalize(b);
+  if (pa === pb) return Math.max(rawSim, 0.95);
+  const pMax = Math.max(pa.length, pb.length);
+  const pSim = pMax > 0 ? Math.max(0, 1 - levenshteinDistance(pa, pb) / pMax) * 0.95 : 0;
+  return Math.max(rawSim, pSim);
+}
+
+const NAME_SUFFIXES = new Set(["jr", "sr", "ii", "iii", "iv", "v"]);
+
+function splitCommaStructuredName(raw: string): {
+  surnameJoined: string;
+  givenTokens: string[];
+  middleToken: string;
+} | null {
+  if (!raw.includes(",")) return null;
+  const parts = raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length < 2) return null;
+
+  const surnameJoined = normalizeNameToken(parts[0] ?? "");
+  const givenWords = (parts[1] ?? "")
+    .replace(/\./g, " ")
+    .split(/\s+/)
+    .map(normalizeNameToken)
+    .filter((w) => w && !NAME_SUFFIXES.has(w));
+
+  let middleToken = "";
+  if (parts.length >= 3) {
+    const midWords = parts
+      .slice(2)
+      .join(" ")
+      .replace(/\./g, " ")
+      .split(/\s+/)
+      .map(normalizeNameToken)
+      .filter((w) => w && !NAME_SUFFIXES.has(w));
+    if (midWords.length > 0) {
+      middleToken = midWords.join("");
+    }
+  } else {
+    const lastGiven = givenWords[givenWords.length - 1];
+    if (givenWords.length >= 2 && lastGiven && lastGiven.length === 1) {
+      middleToken = givenWords.pop() || "";
+    }
+  }
+
+  if (!surnameJoined || givenWords.length === 0) return null;
+  return { surnameJoined, givenTokens: givenWords, middleToken };
+}
+
+function scoreTokenLists(listA: string[], listB: string[]): { totalSim: number; maxScore: number; minScore: number } {
+  if (listA.length === 0 || listB.length === 0) return { totalSim: 0, maxScore: 0, minScore: 0 };
+  const usedB = new Set<number>();
+  let totalSim = 0;
+
+  for (const tokA of listA) {
+    let bestIdx = -1;
+    let bestSim = 0;
+    for (let j = 0; j < listB.length; j++) {
+      if (usedB.has(j)) continue;
+      const candB = listB[j];
+      if (!candB) continue;
+      const sim = fuzzyTokenSimilarity(tokA, candB);
+      if (sim > bestSim) {
+        bestSim = sim;
+        bestIdx = j;
+      }
+    }
+    if (bestIdx !== -1 && bestSim >= 0.65) {
+      usedB.add(bestIdx);
+      totalSim += bestSim;
+    }
+  }
+
+  return {
+    totalSim,
+    maxScore: totalSim / Math.max(listA.length, listB.length),
+    minScore: totalSim / Math.min(listA.length, listB.length),
+  };
+}
+
+/**
+ * Compares two person names across formats such as:
+ * - "LAST, FIRST, MIDDLE" (DepEd LIS SF1)
+ * - "LAST, FIRST M." (DepEd ECR)
+ * - "First M. Last" (Profile / Footer)
+ * Handles minor spelling/hyphen differences and middle initials vs full middle names.
+ * Returns a match score from 0 to 1 (>= 0.78 is a strong match).
+ */
+export function scorePersonNameMatch(nameA?: string | null, nameB?: string | null): number {
+  if (!nameA || !nameB) return 0;
+  const normA = normalizePersonNameForMatch(nameA);
+  const normB = normalizePersonNameForMatch(nameB);
+  if (!normA || !normB) return 0;
+  if (normA === normB) return 1.0;
+
+  const structA = splitCommaStructuredName(nameA);
+  const structB = splitCommaStructuredName(nameB);
+  if (structA && structB) {
+    const surnameSim = fuzzyTokenSimilarity(structA.surnameJoined, structB.surnameJoined);
+    const { maxScore: givenSim } = scoreTokenLists(structA.givenTokens, structB.givenTokens);
+
+    // Prevent sibling false positives when surnames match but given names clearly differ
+    if (surnameSim < 0.68 || givenSim < 0.72) {
+      return Math.min(0.58, (surnameSim + givenSim) / 2);
+    }
+
+    if (structA.middleToken && structB.middleToken) {
+      const midSim = fuzzyTokenSimilarity(structA.middleToken, structB.middleToken);
+      const base = 0.44 * surnameSim + 0.46 * givenSim + 0.1 * midSim;
+      return midSim === 0 ? Math.max(0, base - 0.06) : base;
+    }
+    return 0.48 * surnameSim + 0.52 * givenSim;
+  }
+
+  // Fallback for unstructured ("First M. Last") vs comma-separated names
+  const tokensA = normA
+    .split(" ")
+    .map(normalizeNameToken)
+    .filter((t) => t.length > 1 && !NAME_SUFFIXES.has(t));
+  const tokensB = normB
+    .split(" ")
+    .map(normalizeNameToken)
+    .filter((t) => t.length > 1 && !NAME_SUFFIXES.has(t));
+  if (tokensA.length === 0 || tokensB.length === 0) return 0;
+
+  const { maxScore, minScore } = scoreTokenLists(tokensA, tokensB);
+  if (Math.min(tokensA.length, tokensB.length) >= 2) {
+    return 0.7 * minScore + 0.3 * maxScore;
+  }
+  return maxScore;
+}
+
+export function parseSF1Workbook(wb: XLSX.WorkBook, XLSXUtils: XLSX.XLSX$Utils): SF1ParseResult {
+  const preferredSheet =
+    wb.SheetNames.find((s) => /school_form_1|sf1|register|learners/i.test(s)) ||
+    wb.SheetNames[0];
+  if (!preferredSheet || !wb.Sheets[preferredSheet]) {
+    throw new Error("The uploaded workbook has no readable sheets.");
+  }
+  const ws = wb.Sheets[preferredSheet]!;
+  let range: XLSX.Range | undefined = undefined;
+  if (ws["!ref"]) {
+    try {
+      const decoded = XLSXUtils.decode_range(ws["!ref"]);
+      range = {
+        s: { r: decoded.s.r, c: decoded.s.c },
+        e: {
+          r: Math.min(decoded.e.r, decoded.s.r + 449),
+          c: Math.min(decoded.e.c, decoded.s.c + 79),
+        },
+      };
+    } catch {
+      range = undefined;
+    }
+  }
+  const matrix = XLSXUtils.sheet_to_json<unknown[]>(ws, {
+    header: 1,
+    defval: "",
+    raw: true,
+    ...(range ? { range } : {}),
+  });
+  return parseSF1Matrix(matrix);
+}
+
 export async function parseSF1File(file: File): Promise<SF1ParseResult> {
   const lower = file.name.toLowerCase();
   if (lower.endsWith(".csv") || lower.endsWith(".tsv")) {
@@ -396,19 +662,17 @@ export async function parseSF1File(file: File): Promise<SF1ParseResult> {
     return parseSF1Matrix(matrix);
   }
 
-  const XLSX = await import("xlsx");
   const buffer = await file.arrayBuffer();
-  const wb = XLSX.read(buffer, { type: "array" });
-  const firstSheet = wb.SheetNames[0];
-  if (!firstSheet || !wb.Sheets[firstSheet]) {
-    throw new Error("The uploaded workbook has no readable sheets.");
-  }
-  const matrix = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[firstSheet]!, {
-    header: 1,
-    defval: "",
-    raw: true,
+  const wb = XLSX.read(buffer, {
+    type: "array",
+    sheetRows: 450,
+    cellFormula: false,
+    cellHTML: false,
+    cellNF: false,
+    cellStyles: false,
+    bookVBA: false,
   });
-  return parseSF1Matrix(matrix);
+  return parseSF1Workbook(wb, XLSX.utils);
 }
 
 export function parseSF1Text(rawText: string): SF1ParseResult {

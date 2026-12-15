@@ -259,7 +259,7 @@ export async function computeVacantRelieversBySlot(
         (t) =>
           t.id !== requestingTeacherId &&
           t.status === "Approved" &&
-          (t.is_teaching ?? (t.role === "Teacher" || t.role === "Super Admin"))
+          (t.is_teaching ?? (t.role === "Teacher" || t.role === "Adviser" || t.role === "Super Admin"))
       )
       .sort((a, b) => a.full_name.localeCompare(b.full_name));
 

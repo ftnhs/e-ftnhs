@@ -406,7 +406,31 @@ export async function fetchConsolidatedSF9ForSection(
       }
     } else {
       // Grades 7-10 MATATAG JHS OR Grade 12 Old SHS (dynamic based on connected subjects!)
-      for (const ss of sectionSubjects) {
+      const getJhsSortRank = (code: string, name: string): number => {
+        const text = `${code} ${name}`.toLowerCase();
+        if (/\bfil|filipino\b/.test(text)) return 1;
+        if (/\beng|english\b/.test(text)) return 2;
+        if (/\bmath|mathematics\b/.test(text)) return 3;
+        if (/\bsci|science\b/.test(text)) return 4;
+        if (/\bap\b|araling panlipunan/.test(text)) return 5;
+        if (/\besp\b|gmrc|values/.test(text)) return 6;
+        if (/\btle\b|\bepp\b|technology and livelihood/.test(text)) return 7;
+        if (/\bmapeh\b/.test(text)) return 8;
+        if (/music|arts/.test(text)) return 9;
+        if (/physical education|\bpe\b|health/.test(text)) return 10;
+        return 20;
+      };
+
+      const orderedSubjects = isOldShs
+        ? sectionSubjects
+        : [...sectionSubjects].sort((a, b) => {
+            const rankA = getJhsSortRank(a.subject?.subject_code || "", a.subject?.subject_name || "");
+            const rankB = getJhsSortRank(b.subject?.subject_code || "", b.subject?.subject_name || "");
+            if (rankA !== rankB) return rankA - rankB;
+            return (a.subject?.subject_name || "").localeCompare(b.subject?.subject_name || "");
+          });
+
+      for (const ss of orderedSubjects) {
         if (!ss.subject) continue;
         const t1 = getSubjectTermGrade(ss.subject_id, 1);
         const t2 = getSubjectTermGrade(ss.subject_id, 2);
@@ -423,11 +447,15 @@ export async function fetchConsolidatedSF9ForSection(
           else group = "Specialized";
         }
 
+        const cleanLabel = !isOldShs
+          ? ss.subject.subject_name.replace(/\s*\(MATATAG\)\s*/gi, "").trim()
+          : ss.subject.subject_name;
+
         rows.push({
           key: ss.subject_id,
           subjectId: ss.subject_id,
           subjectCode: ss.subject.subject_code,
-          label: ss.subject.subject_name,
+          label: cleanLabel,
           group,
           units: Number(ss.units) || 1,
           t1,
@@ -526,6 +554,49 @@ export async function fetchConsolidatedSF9ForSection(
     learners,
     sectionSubjects,
     reports,
+  };
+}
+
+/**
+ * Filters a learner's SF9 report to only the selected subject row keys
+ * and recalculates General Average, Total Units, and General Remarks accordingly.
+ */
+export function filterSF9ReportByIncludedKeys(
+  report: SF9LearnerReport,
+  variant: SF9TemplateVariant,
+  includedRowKeys: Set<string>
+): SF9LearnerReport {
+  const isOldShs = variant === "OLD_SHS";
+  const filteredRows = report.rows.filter((r) =>
+    r.isSubRow ? includedRowKeys.has("sshs-comm-combined") : includedRowKeys.has(r.key)
+  );
+
+  const gradedRows = filteredRows.filter((r) => !r.isSubRow && r.finalGrade !== null);
+  let generalAverage: number | null = null;
+  if (gradedRows.length > 0) {
+    if (variant === "SSHS_ACADEMIC" || variant === "SSHS_TECHPRO") {
+      const totalW = gradedRows.reduce((s, r) => s + (r.units || 1), 0);
+      const weightedSum = gradedRows.reduce((s, r) => s + (r.finalGrade || 0) * (r.units || 1), 0);
+      generalAverage = totalW > 0 ? Math.round(weightedSum / totalW) : null;
+    } else {
+      generalAverage = Math.round(
+        gradedRows.reduce((s, r) => s + (r.finalGrade || 0), 0) / gradedRows.length
+      );
+    }
+  }
+
+  const totalUnits = filteredRows
+    .filter((r) => !r.isSubRow)
+    .reduce((sum, r) => sum + (r.units || 0), 0);
+
+  const { remarks: generalRemarks } = getSF9PerformanceDescriptor(generalAverage, isOldShs);
+
+  return {
+    ...report,
+    rows: filteredRows,
+    generalAverage,
+    generalRemarks,
+    totalUnits,
   };
 }
 

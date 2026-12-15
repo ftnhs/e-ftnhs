@@ -7,9 +7,14 @@ import type {
   SF9LearnerReport,
   SF9SubjectGradeRow,
 } from "../../types";
-import { fetchClassesWithStats, type ClassOverviewItem } from "../../services/classManagementService";
+import {
+  fetchClassesWithStats,
+  fetchTeacherHandledSectionKeys,
+  type ClassOverviewItem,
+} from "../../services/classManagementService";
 import {
   fetchConsolidatedSF9ForSection,
+  filterSF9ReportByIncludedKeys,
   saveSF9AdviserRecord,
   SF9_MONTH_KEYS,
   type ConsolidatedSectionData,
@@ -26,6 +31,7 @@ import {
   AlertTriangle,
   Download,
   Users,
+  Lock,
 } from "lucide-react";
 
 interface ConsolidatedSF9PanelProps {
@@ -41,11 +47,40 @@ const SF9CardSheet: React.FC<{
   isBatchLast?: boolean;
 }> = ({ data, report, schoolSettings, isBatchLast = false }) => {
   const { section, schoolYear, variant } = data;
-  const { learner, age, rows, generalAverage, generalRemarks, totalUnits, adviserRecord, attendanceByMonth, totalClassDays, totalPresent, totalAbsent } = report;
+  const {
+    learner,
+    age,
+    rows,
+    generalAverage,
+    generalRemarks,
+    totalUnits,
+    adviserRecord,
+    attendanceByMonth,
+    totalClassDays,
+    totalPresent,
+    totalAbsent,
+  } = report;
 
+  const isJHS = variant === "JHS_MATATAG";
   const isSSHS = variant === "SSHS_ACADEMIC" || variant === "SSHS_TECHPRO";
   const isOldShs = variant === "OLD_SHS";
-  const trackDisplay = section.track_strand || (isSSHS ? (variant === "SSHS_TECHPRO" ? "TechPro Track" : "Academic Track") : isOldShs ? (section.section_name.includes("ICT") ? "TVL - ICT" : "Academic - HUMSS") : "");
+  const showUnitsColumn = !isJHS;
+
+  const trackDisplay = isJHS
+    ? ""
+    : section.track_strand ||
+      (isSSHS
+        ? variant === "SSHS_TECHPRO"
+          ? "TechPro Track"
+          : "Academic Track"
+        : section.section_name.includes("ICT")
+          ? "TVL - ICT"
+          : "Academic - HUMSS");
+
+  const rawDivision = (schoolSettings.division || "SCHOOLS DIVISION OF BOHOL").trim();
+  const divisionDisplay = rawDivision.toUpperCase().startsWith("SCHOOLS")
+    ? rawDivision
+    : `SCHOOLS ${rawDivision}`;
 
   const coreRows = rows.filter((r) => r.group === "Core");
   const electiveRows = rows.filter((r) => r.group === "Elective");
@@ -54,28 +89,32 @@ const SF9CardSheet: React.FC<{
   const jhsRows = rows.filter((r) => r.group === "JHS");
 
   const renderGradeRow = (r: SF9SubjectGradeRow) => (
-    <tr key={r.key} className="border-b border-zinc-400">
-      <td className={`py-1 px-2 border-r border-zinc-400 ${r.isSubRow ? "pl-5 italic text-zinc-700" : "font-medium text-zinc-900"}`}>
+    <tr key={r.key} className="border-b border-black">
+      <td
+        className={`py-[3px] px-1.5 border-r border-black leading-tight ${
+          r.isSubRow ? "pl-4 italic text-zinc-800" : "font-normal text-black"
+        }`}
+      >
         {r.label}
       </td>
-      <td className="py-1 px-1.5 text-center border-r border-zinc-400 font-mono">
+      <td className="py-[3px] px-1 text-center border-r border-black tabular-nums">
         {r.t1 !== null ? r.t1 : ""}
       </td>
-      <td className="py-1 px-1.5 text-center border-r border-zinc-400 font-mono">
+      <td className="py-[3px] px-1 text-center border-r border-black tabular-nums">
         {r.t2 !== null ? r.t2 : ""}
       </td>
-      <td className="py-1 px-1.5 text-center border-r border-zinc-400 font-mono">
+      <td className="py-[3px] px-1 text-center border-r border-black tabular-nums">
         {r.t3 !== null ? r.t3 : ""}
       </td>
-      {isSSHS && (
-        <td className="py-1 px-1.5 text-center border-r border-zinc-400 font-mono">
+      {showUnitsColumn && (
+        <td className="py-[3px] px-1 text-center border-r border-black tabular-nums">
           {!r.isSubRow && r.units > 0 ? r.units : ""}
         </td>
       )}
-      <td className="py-1 px-1.5 text-center border-r border-zinc-400 font-mono font-bold">
+      <td className="py-[3px] px-1 text-center border-r border-black font-bold tabular-nums">
         {!r.isSubRow && r.finalGrade !== null ? r.finalGrade : ""}
       </td>
-      <td className="py-1 px-2 text-center text-[10px] font-semibold">
+      <td className="py-[3px] px-1 text-center text-[9px] font-semibold">
         {!r.isSubRow ? (r.remarks === "—" ? "" : r.remarks) : ""}
       </td>
     </tr>
@@ -83,103 +122,176 @@ const SF9CardSheet: React.FC<{
 
   return (
     <div
-      className={`bg-white text-zinc-950 p-6 sm:p-8 border border-zinc-300 rounded-xl shadow-xs print:border-none print:shadow-none print:p-2 text-[11px] leading-tight ${
+      style={{ fontFamily: "'Bookman Old Style', Georgia, 'Times New Roman', serif" }}
+      className={`sf9-print-page bg-white text-black p-5 border border-zinc-300 rounded-lg shadow-sm min-w-[880px] w-full max-w-[1060px] mx-auto print:min-w-0 print:max-w-none print:w-full print:border-none print:shadow-none print:rounded-none print:p-0 text-[10px] leading-[1.28] ${
         !isBatchLast ? "print:break-after-page" : ""
       }`}
     >
-      <div className="grid grid-cols-1 lg:grid-cols-2 print:grid-cols-2 gap-6">
-        {/* LEFT COLUMN: Header, Learner Info, Report on Learning Progress & Descriptors */}
-        <div className="space-y-3">
-          {/* Official DepEd Header */}
-          <div className="text-center space-y-0.5 border-b border-zinc-800 pb-2">
-            <div className="text-[10px] uppercase">Republic of the Philippines</div>
-            <div className="text-[11px] font-bold uppercase">Department of Education</div>
-            <div className="text-[10px] uppercase">{schoolSettings.region}</div>
-            <div className="text-[10px] font-semibold uppercase">{schoolSettings.division}</div>
-            <div className="text-[10px]">{schoolSettings.district} • {schoolSettings.address}</div>
-            <div className="text-xs font-extrabold uppercase tracking-wide pt-0.5">
-              {schoolSettings.school_name}
-            </div>
-            <div className="text-[10px] text-zinc-600">School ID: {schoolSettings.school_id}</div>
-          </div>
-
-          <div className="text-center">
-            <div className="text-xs font-extrabold uppercase tracking-wide">
-              LEARNER&apos;S PERFORMANCE REPORT (SF9)
-            </div>
-            <div className="text-[10px] font-semibold text-zinc-700">
-              School Year {schoolYear}
-              {variant === "SSHS_ACADEMIC" && " • Strengthened SHS (Academic Track)"}
-              {variant === "SSHS_TECHPRO" && " • Strengthened SHS (TechPro Track)"}
-              {variant === "JHS_MATATAG" && " • MATATAG Curriculum (Junior High School)"}
-              {variant === "OLD_SHS" && " • K-12 Senior High School Curriculum"}
-            </div>
-          </div>
-
-          {/* Learner Info */}
-          <div className="border border-zinc-700 p-2 space-y-1 text-[10.5px]">
-            <div className="flex justify-between gap-2">
-              <div><span className="font-semibold">Name:</span> <span className="font-bold uppercase">{learner.full_name}</span></div>
-              <div><span className="font-semibold">Age:</span> {age ?? "—"} <span className="ml-2 font-semibold">Sex:</span> {learner.gender}</div>
-            </div>
-            <div className="flex justify-between gap-2">
-              <div><span className="font-semibold">LRN:</span> <span className="font-mono font-bold">{learner.lrn}</span></div>
-              <div><span className="font-semibold">Grade &amp; Section:</span> Grade {section.grade_level} - {section.section_name}</div>
-            </div>
-            {(isSSHS || isOldShs) && (
-              <div>
-                <span className="font-semibold">Track / Strand:</span> {trackDisplay}
+      <div className="grid grid-cols-2 gap-7 print:gap-6 items-start">
+        {/* ==================== LEFT PANEL (SF9 - GRADE 4-10 / G11 / G12 Left Sheet) ==================== */}
+        <div className="space-y-2">
+          {/* Official DepEd Header with Dual Logos (Left: DepEd Seal, Right: School Logo) */}
+          <div className="flex items-start justify-between gap-2 pt-0.5">
+            <img
+              src="/images/Official Logos/Deped_Seal.png"
+              alt="Department of Education Seal"
+              className="w-[62px] h-[62px] object-contain shrink-0 mt-0.5"
+            />
+            <div className="flex-1 text-center leading-[1.22]">
+              <div className="text-[9.5px]">Republic of the Philippines</div>
+              <div className="text-[10.5px] font-bold">Department of Education</div>
+              <div className="text-[9px] uppercase">{schoolSettings.region || "REGION VII"}</div>
+              <div className="text-[9px] font-semibold uppercase">{divisionDisplay}</div>
+              <div className="text-[9px]">{schoolSettings.district || "District of Calape"}</div>
+              <div className="text-[9px]">{schoolSettings.address || "Cabayugan, Calape, Bohol"}</div>
+              <div className="text-[10.5px] font-bold uppercase tracking-wide pt-1.5">
+                {schoolSettings.school_name}
               </div>
-            )}
+              <div className="text-[11px] font-bold uppercase tracking-wide pt-1">
+                LEARNER&apos;S PERFORMANCE REPORT
+              </div>
+              <div className="text-[9.5px] font-normal">School Year {schoolYear}</div>
+            </div>
+            <img
+              src="/images/Official Logos/Fermin_logo.png"
+              alt="Fermin Tayabas National High School Logo"
+              className="w-[62px] h-[62px] object-contain shrink-0 mt-0.5"
+            />
           </div>
 
-          {/* Learning Progress & Achievement Table */}
-          <div>
-            <div className="text-[10.5px] font-bold uppercase mb-1">
-              LEARNING PROGRESS AND ACHIEVEMENT
+          {/* Learner Demographics (Exact SF9 rows R17-R19) */}
+          <div className="space-y-1 text-[9.5px] pt-1">
+            <div className="grid grid-cols-12 gap-1 items-baseline">
+              <div className="col-span-7 flex items-baseline gap-1">
+                <span className="shrink-0">Name:</span>
+                <span className="flex-1 border-b border-black font-bold uppercase px-1 truncate">
+                  {learner.full_name}
+                </span>
+              </div>
+              <div className="col-span-2 flex items-baseline gap-1">
+                <span className="shrink-0">Age:</span>
+                <span className="flex-1 border-b border-black text-center px-0.5">
+                  {age ?? "\u00A0"}
+                </span>
+              </div>
+              <div className="col-span-3 flex items-baseline gap-1">
+                <span className="shrink-0">Sex:</span>
+                <span className="flex-1 border-b border-black text-center px-0.5">
+                  {learner.gender}
+                </span>
+              </div>
             </div>
-            <table className="w-full border border-zinc-800 border-collapse text-[10.5px]">
+
+            <div className="grid grid-cols-12 gap-1 items-baseline">
+              <div className="col-span-5 flex items-baseline gap-1">
+                <span className="shrink-0">LRN:</span>
+                <span className="flex-1 border-b border-black font-bold px-1">
+                  {learner.lrn}
+                </span>
+              </div>
+              <div className="col-span-3 flex items-baseline gap-1">
+                <span className="shrink-0">Grade:</span>
+                <span className="flex-1 border-b border-black text-center px-0.5 font-semibold">
+                  {section.grade_level}
+                </span>
+              </div>
+              <div className="col-span-4 flex items-baseline gap-1">
+                <span className="shrink-0">Section:</span>
+                <span className="flex-1 border-b border-black text-center px-0.5 font-semibold uppercase">
+                  {section.section_name}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-baseline gap-1.5">
+              <span className="shrink-0">Track (SHS only):</span>
+              <span className="flex-1 border-b border-black px-1 font-semibold">
+                {trackDisplay || "\u00A0"}
+              </span>
+            </div>
+          </div>
+
+          {/* Dear Parents Letter + School Head / Adviser Signatures (R21-R28) */}
+          <div className="pt-1 space-y-1 text-[9.5px] leading-[1.3]">
+            <div>Dear Parents,</div>
+            <p className="indent-6 text-justify">
+              This Performance Report presents your child&apos;s progress and achievement in the different learning areas.
+            </p>
+            <p className="indent-6 text-justify">
+              The school welcomes you to reach out should you wish to know more about your child&apos;s learning and performance.
+            </p>
+            <div className="grid grid-cols-2 gap-6 pt-3 text-center">
+              <div>
+                <div className="font-bold uppercase border-b border-black pb-0.5 text-[9.5px]">
+                  {schoolSettings.principal_name}
+                </div>
+                <div className="text-[9px] pt-0.5">School Head</div>
+              </div>
+              <div>
+                <div className="font-bold uppercase border-b border-black pb-0.5 text-[9.5px]">
+                  {section.adviser?.full_name || "\u00A0"}
+                </div>
+                <div className="text-[9px] pt-0.5">Adviser</div>
+              </div>
+            </div>
+          </div>
+
+          {/* Learning Progress & Achievement Table (R29-R44) */}
+          <div className="pt-1">
+            <table className="w-full border border-black border-collapse text-[9.5px]">
               <thead>
-                <tr className="bg-zinc-100 border-b border-zinc-800 font-bold text-center">
-                  <th rowSpan={2} className="py-1.5 px-2 text-left border-r border-zinc-600">
+                <tr className="bg-[#F2F2F2] border-b border-black">
+                  <th
+                    colSpan={showUnitsColumn ? 7 : 6}
+                    className="py-1 px-2 text-center font-bold uppercase text-[10px]"
+                  >
+                    LEARNING PROGRESS AND ACHIEVEMENT
+                  </th>
+                </tr>
+                <tr className="bg-[#F2F2F2] border-b border-black font-bold text-center">
+                  <th rowSpan={2} className="py-1 px-1.5 text-left border-r border-black">
                     Learning Areas
                   </th>
-                  <th colSpan={3} className="py-1 px-1 border-r border-zinc-600 border-b border-zinc-400">
+                  <th colSpan={3} className="py-0.5 px-1 border-r border-black border-b border-black">
                     TERM
                   </th>
-                  {isSSHS && (
-                    <th rowSpan={2} className="py-1 px-1.5 border-r border-zinc-600 w-10">
+                  {showUnitsColumn && (
+                    <th rowSpan={2} className="py-1 px-1 border-r border-black w-9">
                       Units
                     </th>
                   )}
-                  <th rowSpan={2} className="py-1 px-1.5 border-r border-zinc-600 w-14">
+                  <th rowSpan={2} className="py-1 px-1 border-r border-black w-12 leading-tight">
                     Final Grade
                   </th>
-                  <th rowSpan={2} className="py-1 px-1.5 w-16">
+                  <th rowSpan={2} className="py-1 px-1 w-14">
                     Remarks
                   </th>
                 </tr>
-                <tr className="bg-zinc-100 border-b border-zinc-800 font-bold text-center">
-                  <th className="py-0.5 px-1.5 border-r border-zinc-400 w-9">T1</th>
-                  <th className="py-0.5 px-1.5 border-r border-zinc-400 w-9">T2</th>
-                  <th className="py-0.5 px-1.5 border-r border-zinc-600 w-9">T3</th>
+                <tr className="bg-[#F2F2F2] border-b border-black font-bold text-center text-[9px]">
+                  <th className="py-0.5 px-1 border-r border-black w-8">T1</th>
+                  <th className="py-0.5 px-1 border-r border-black w-8">T2</th>
+                  <th className="py-0.5 px-1 border-r border-black w-8">T3</th>
                 </tr>
               </thead>
               <tbody>
                 {isSSHS && (
                   <>
-                    <tr className="bg-zinc-100/70 border-b border-zinc-400 font-bold">
-                      <td colSpan={7} className="py-1 px-2">Core Subjects</td>
+                    <tr className="bg-zinc-100 border-b border-black font-bold">
+                      <td colSpan={7} className="py-[3px] px-1.5">
+                        Core Subjects
+                      </td>
                     </tr>
                     {coreRows.map(renderGradeRow)}
-                    <tr className="bg-zinc-100/70 border-b border-zinc-400 font-bold">
-                      <td colSpan={7} className="py-1 px-2">Elective Subjects</td>
+                    <tr className="bg-zinc-100 border-b border-black font-bold">
+                      <td colSpan={7} className="py-[3px] px-1.5">
+                        Elective Subjects
+                      </td>
                     </tr>
                     {electiveRows.length > 0 ? (
                       electiveRows.map(renderGradeRow)
                     ) : (
-                      <tr className="border-b border-zinc-400">
-                        <td colSpan={7} className="py-1.5 px-2 italic text-zinc-500">
+                      <tr className="border-b border-black">
+                        <td colSpan={7} className="py-1 px-1.5 italic text-zinc-600">
                           No elective subjects connected yet.
                         </td>
                       </tr>
@@ -191,24 +303,30 @@ const SF9CardSheet: React.FC<{
                   <>
                     {coreRows.length > 0 && (
                       <>
-                        <tr className="bg-zinc-100/70 border-b border-zinc-400 font-bold">
-                          <td colSpan={6} className="py-1 px-2">Core Subjects</td>
+                        <tr className="bg-zinc-100 border-b border-black font-bold">
+                          <td colSpan={7} className="py-[3px] px-1.5">
+                            Core Subjects
+                          </td>
                         </tr>
                         {coreRows.map(renderGradeRow)}
                       </>
                     )}
                     {appliedRows.length > 0 && (
                       <>
-                        <tr className="bg-zinc-100/70 border-b border-zinc-400 font-bold">
-                          <td colSpan={6} className="py-1 px-2">Applied Subjects</td>
+                        <tr className="bg-zinc-100 border-b border-black font-bold">
+                          <td colSpan={7} className="py-[3px] px-1.5">
+                            Applied Subjects
+                          </td>
                         </tr>
                         {appliedRows.map(renderGradeRow)}
                       </>
                     )}
                     {specializedRows.length > 0 && (
                       <>
-                        <tr className="bg-zinc-100/70 border-b border-zinc-400 font-bold">
-                          <td colSpan={6} className="py-1 px-2">Specialized Subjects</td>
+                        <tr className="bg-zinc-100 border-b border-black font-bold">
+                          <td colSpan={7} className="py-[3px] px-1.5">
+                            Specialized / Elective Subjects
+                          </td>
                         </tr>
                         {specializedRows.map(renderGradeRow)}
                       </>
@@ -216,22 +334,22 @@ const SF9CardSheet: React.FC<{
                   </>
                 )}
 
-                {variant === "JHS_MATATAG" && jhsRows.map(renderGradeRow)}
+                {isJHS && jhsRows.map(renderGradeRow)}
 
                 {/* General Average Row */}
-                <tr className="bg-zinc-100 font-extrabold border-t-2 border-zinc-800">
-                  <td colSpan={4} className="py-1.5 px-2 text-right border-r border-zinc-600">
+                <tr className="bg-[#F2F2F2] font-bold border-t border-black">
+                  <td colSpan={4} className="py-1 px-1.5 text-center border-r border-black">
                     General Average
                   </td>
-                  {isSSHS && (
-                    <td className="py-1.5 px-1.5 text-center border-r border-zinc-600 font-mono">
+                  {showUnitsColumn && (
+                    <td className="py-1 px-1 text-center border-r border-black tabular-nums">
                       {totalUnits}
                     </td>
                   )}
-                  <td className="py-1.5 px-1.5 text-center border-r border-zinc-600 font-mono text-xs">
+                  <td className="py-1 px-1 text-center border-r border-black tabular-nums text-[10.5px]">
                     {generalAverage !== null ? generalAverage : ""}
                   </td>
-                  <td className="py-1.5 px-1.5 text-center text-[10px]">
+                  <td className="py-1 px-1 text-center text-[9px]">
                     {generalRemarks === "—" ? "" : generalRemarks}
                   </td>
                 </tr>
@@ -239,172 +357,246 @@ const SF9CardSheet: React.FC<{
             </table>
           </div>
 
-          {/* Performance Descriptors */}
-          <div className="border border-zinc-500 p-2 text-[9.5px]">
-            <div className="font-bold uppercase mb-1">PERFORMANCE DESCRIPTORS</div>
-            {isOldShs ? (
-              <div className="grid grid-cols-3 gap-x-2">
-                <span><strong>90–100</strong> Outstanding (Passed)</span>
-                <span><strong>85–89</strong> Very Satisfactory (Passed)</span>
-                <span><strong>80–84</strong> Satisfactory (Passed)</span>
-                <span><strong>75–79</strong> Fairly Satisfactory (Passed)</span>
-                <span className="col-span-2"><strong>Below 75</strong> Did Not Meet Expectations (Failed)</span>
-              </div>
-            ) : (
-              <div className="grid grid-cols-3 gap-x-2">
-                <span><strong>90–100</strong> Advancing (Passed)</span>
-                <span><strong>80–89</strong> Benchmarking (Passed)</span>
-                <span><strong>75–79</strong> Connecting (Passed)</span>
-                <span><strong>65–74</strong> Developing (Failed)</span>
-                <span><strong>0–64</strong> Emerging (Failed)</span>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* RIGHT COLUMN: Attendance Record, Comments, Parent Signatures, Certificate of Transfer */}
-        <div className="space-y-3">
-          {/* Monthly Attendance Table */}
-          <div>
-            <div className="text-[10.5px] font-bold uppercase mb-1">ATTENDANCE RECORD</div>
-            <table className="w-full border border-zinc-800 border-collapse text-[9.5px] text-center">
+          {/* Performance Descriptors Table (R45-R52, 3-Column SF9 Format) */}
+          <div className="pt-1.5">
+            <div className="text-[9.5px] font-bold uppercase text-center mb-0.5">
+              PERFORMANCE DESCRIPTORS
+            </div>
+            <table className="w-[88%] mx-auto border border-black border-collapse text-[8.5px] text-center">
               <thead>
-                <tr className="bg-zinc-100 border-b border-zinc-800 font-bold">
-                  <th className="py-1 px-1.5 text-left border-r border-zinc-500">Month</th>
-                  {SF9_MONTH_KEYS.map((m) => (
-                    <th key={m} className="py-1 px-0.5 border-r border-zinc-400">{m}</th>
-                  ))}
-                  <th className="py-1 px-1">Total</th>
+                <tr className="bg-[#F2F2F2] border-b border-black font-bold">
+                  <th className="py-0.5 px-1.5 border-r border-black">Grading Scale</th>
+                  <th className="py-0.5 px-1.5 border-r border-black">Descriptors</th>
+                  <th className="py-0.5 px-1.5">Remarks</th>
                 </tr>
               </thead>
               <tbody>
-                <tr className="border-b border-zinc-400">
-                  <td className="py-1 px-1.5 text-left font-semibold border-r border-zinc-500">No. of School Days</td>
-                  {SF9_MONTH_KEYS.map((m) => (
-                    <td key={m} className="py-1 px-0.5 border-r border-zinc-400 font-mono">
-                      {attendanceByMonth[m]?.classDays ?? 0}
-                    </td>
-                  ))}
-                  <td className="py-1 px-1 font-mono font-bold">{totalClassDays}</td>
-                </tr>
-                <tr className="border-b border-zinc-400">
-                  <td className="py-1 px-1.5 text-left font-semibold border-r border-zinc-500">No. of Days Present</td>
-                  {SF9_MONTH_KEYS.map((m) => (
-                    <td key={m} className="py-1 px-0.5 border-r border-zinc-400 font-mono">
-                      {attendanceByMonth[m]?.present ?? 0}
-                    </td>
-                  ))}
-                  <td className="py-1 px-1 font-mono font-bold">{totalPresent}</td>
-                </tr>
-                <tr>
-                  <td className="py-1 px-1.5 text-left font-semibold border-r border-zinc-500">No. of Days Absent</td>
-                  {SF9_MONTH_KEYS.map((m) => (
-                    <td key={m} className="py-1 px-0.5 border-r border-zinc-400 font-mono">
-                      {attendanceByMonth[m]?.absent ?? 0}
-                    </td>
-                  ))}
-                  <td className="py-1 px-1 font-mono font-bold">{totalAbsent}</td>
-                </tr>
+                {isOldShs ? (
+                  <>
+                    <tr className="border-b border-black">
+                      <td className="py-[1.5px] px-1.5 border-r border-black">90–100</td>
+                      <td className="py-[1.5px] px-1.5 border-r border-black">Outstanding</td>
+                      <td className="py-[1.5px] px-1.5">Passed</td>
+                    </tr>
+                    <tr className="border-b border-black">
+                      <td className="py-[1.5px] px-1.5 border-r border-black">85–89</td>
+                      <td className="py-[1.5px] px-1.5 border-r border-black">Very Satisfactory</td>
+                      <td className="py-[1.5px] px-1.5">Passed</td>
+                    </tr>
+                    <tr className="border-b border-black">
+                      <td className="py-[1.5px] px-1.5 border-r border-black">80–84</td>
+                      <td className="py-[1.5px] px-1.5 border-r border-black">Satisfactory</td>
+                      <td className="py-[1.5px] px-1.5">Passed</td>
+                    </tr>
+                    <tr className="border-b border-black">
+                      <td className="py-[1.5px] px-1.5 border-r border-black">75–79</td>
+                      <td className="py-[1.5px] px-1.5 border-r border-black">Fairly Satisfactory</td>
+                      <td className="py-[1.5px] px-1.5">Passed</td>
+                    </tr>
+                    <tr>
+                      <td className="py-[1.5px] px-1.5 border-r border-black">Below 75</td>
+                      <td className="py-[1.5px] px-1.5 border-r border-black">Did Not Meet Expectations</td>
+                      <td className="py-[1.5px] px-1.5">Failed</td>
+                    </tr>
+                  </>
+                ) : (
+                  <>
+                    <tr className="border-b border-black">
+                      <td className="py-[1.5px] px-1.5 border-r border-black">90-100</td>
+                      <td className="py-[1.5px] px-1.5 border-r border-black">Advancing</td>
+                      <td className="py-[1.5px] px-1.5">Passed</td>
+                    </tr>
+                    <tr className="border-b border-black">
+                      <td className="py-[1.5px] px-1.5 border-r border-black">80-89</td>
+                      <td className="py-[1.5px] px-1.5 border-r border-black">Benchmarking</td>
+                      <td className="py-[1.5px] px-1.5">Passed</td>
+                    </tr>
+                    <tr className="border-b border-black">
+                      <td className="py-[1.5px] px-1.5 border-r border-black">75-79</td>
+                      <td className="py-[1.5px] px-1.5 border-r border-black">Connecting</td>
+                      <td className="py-[1.5px] px-1.5">Passed</td>
+                    </tr>
+                    <tr className="border-b border-black">
+                      <td className="py-[1.5px] px-1.5 border-r border-black">65-74</td>
+                      <td className="py-[1.5px] px-1.5 border-r border-black">Developing</td>
+                      <td className="py-[1.5px] px-1.5">Failed</td>
+                    </tr>
+                    <tr>
+                      <td className="py-[1.5px] px-1.5 border-r border-black">0-64</td>
+                      <td className="py-[1.5px] px-1.5 border-r border-black">Emerging</td>
+                      <td className="py-[1.5px] px-1.5">Failed</td>
+                    </tr>
+                  </>
+                )}
               </tbody>
             </table>
           </div>
+        </div>
 
-          {/* Teacher's Comments / Remarks */}
-          <div className="border border-zinc-600 p-2 space-y-1.5 text-[10px]">
-            <div className="font-bold uppercase">TEACHER&apos;S COMMENTS / REMARKS</div>
-            <div>
-              <span className="font-semibold">Term 1:</span>{" "}
-              <span className="border-b border-zinc-400 inline-block min-w-[75%]">
-                {adviserRecord?.term1_remarks || "\u00A0"}
-              </span>
+        {/* ==================== RIGHT PANEL (Attendance, Comments, Parent Signature, Transfer) ==================== */}
+        <div className="space-y-3 pt-0.5">
+          {/* 1. Attendance Record (Top Right, R4-R10) */}
+          <table className="w-full border border-black border-collapse text-[8.5px] text-center">
+            <thead>
+              <tr className="bg-[#F2F2F2] border-b border-black font-bold">
+                <th className="py-1 px-1 text-left border-r border-black w-[22%]">Month</th>
+                {SF9_MONTH_KEYS.map((m) => (
+                  <th key={m} className="py-1 px-0.5 border-r border-black font-bold">
+                    {m}
+                  </th>
+                ))}
+                <th className="py-1 px-1">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr className="border-b border-black">
+                <td className="py-1 px-1 text-left font-normal border-r border-black leading-tight">
+                  No. of Class Days
+                </td>
+                {SF9_MONTH_KEYS.map((m) => (
+                  <td key={m} className="py-1 px-0.5 border-r border-black tabular-nums">
+                    {attendanceByMonth[m]?.classDays ?? 0}
+                  </td>
+                ))}
+                <td className="py-1 px-1 font-bold tabular-nums">{totalClassDays}</td>
+              </tr>
+              <tr className="border-b border-black">
+                <td className="py-1 px-1 text-left font-normal border-r border-black leading-tight">
+                  No. of Days Present
+                </td>
+                {SF9_MONTH_KEYS.map((m) => (
+                  <td key={m} className="py-1 px-0.5 border-r border-black tabular-nums">
+                    {attendanceByMonth[m]?.present ?? 0}
+                  </td>
+                ))}
+                <td className="py-1 px-1 font-bold tabular-nums">{totalPresent}</td>
+              </tr>
+              <tr>
+                <td className="py-1 px-1 text-left font-normal border-r border-black leading-tight">
+                  No. of Days Absent
+                </td>
+                {SF9_MONTH_KEYS.map((m) => (
+                  <td key={m} className="py-1 px-0.5 border-r border-black tabular-nums">
+                    {attendanceByMonth[m]?.absent ?? 0}
+                  </td>
+                ))}
+                <td className="py-1 px-1 font-bold tabular-nums">{totalAbsent}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          {/* 2. Teacher's Comments / Remarks (R14-R26) */}
+          <div className="pt-1">
+            <div className="text-[10px] font-bold uppercase text-center mb-1">
+              TEACHER&apos;S COMMENTS / REMARKS
             </div>
-            <div>
-              <span className="font-semibold">Term 2:</span>{" "}
-              <span className="border-b border-zinc-400 inline-block min-w-[75%]">
-                {adviserRecord?.term2_remarks || "\u00A0"}
-              </span>
-            </div>
-            <div>
-              <span className="font-semibold">Term 3:</span>{" "}
-              <span className="border-b border-zinc-400 inline-block min-w-[75%]">
-                {adviserRecord?.term3_remarks || "\u00A0"}
-              </span>
+            <div className="border border-black divide-y divide-black text-[9.5px]">
+              <div className="p-1.5 min-h-[46px]">
+                <div className="font-semibold">Term 1</div>
+                <div className="pl-2 pt-0.5 text-zinc-900">
+                  {adviserRecord?.term1_remarks || "\u00A0"}
+                </div>
+              </div>
+              <div className="p-1.5 min-h-[46px]">
+                <div className="font-semibold">Term 2</div>
+                <div className="pl-2 pt-0.5 text-zinc-900">
+                  {adviserRecord?.term2_remarks || "\u00A0"}
+                </div>
+              </div>
+              <div className="p-1.5 min-h-[46px]">
+                <div className="font-semibold">Term 3</div>
+                <div className="pl-2 pt-0.5 text-zinc-900">
+                  {adviserRecord?.term3_remarks || "\u00A0"}
+                </div>
+              </div>
             </div>
           </div>
 
-          {/* Parent/Guardian Signature */}
-          <div className="border border-zinc-600 p-2 space-y-2 text-[10px]">
-            <div className="font-bold uppercase">PARENT&apos;S / GUARDIAN&apos;S SIGNATURE</div>
-            <div className="grid grid-cols-3 gap-2 pt-2">
-              <div className="text-center">
-                <div className="border-b border-zinc-600 h-4" />
-                <div className="text-[9px] mt-0.5">Term 1</div>
+          {/* 3. Parent/s Guardian's Signature (R28-R31) */}
+          <div className="pt-1 space-y-2 text-[9.5px]">
+            <div className="text-[10px] font-bold uppercase text-center">
+              PARENT/S GUARDIAN&apos;S SIGNATURE
+            </div>
+            <div className="space-y-2.5 px-1">
+              <div className="flex items-end gap-2">
+                <span className="w-16 shrink-0">Term 1</span>
+                <span className="flex-1 border-b border-black">&nbsp;</span>
               </div>
-              <div className="text-center">
-                <div className="border-b border-zinc-600 h-4" />
-                <div className="text-[9px] mt-0.5">Term 2</div>
+              <div className="flex items-end gap-2">
+                <span className="w-16 shrink-0">Term 2</span>
+                <span className="flex-1 border-b border-black">&nbsp;</span>
               </div>
-              <div className="text-center">
-                <div className="border-b border-zinc-600 h-4" />
-                <div className="text-[9px] mt-0.5">Term 3</div>
+              <div className="flex items-end gap-2">
+                <span className="w-16 shrink-0">Term 3</span>
+                <span className="flex-1 border-b border-black">&nbsp;</span>
               </div>
             </div>
           </div>
 
-          {/* Certificate of Transfer */}
-          <div className="border border-zinc-700 p-2.5 space-y-1.5 text-[10px]">
-            <div className="font-bold uppercase text-center">CERTIFICATE OF TRANSFER</div>
-            <p className="text-[9.5px] leading-snug">
+          {/* 4. Certificate of Transfer (R33-R43) */}
+          <div className="pt-2 space-y-1.5 text-[9.5px]">
+            <div className="text-[10px] font-bold uppercase text-center">
+              CERTIFICATE OF TRANSFER
+            </div>
+            <p className="text-[9.5px] leading-snug text-justify">
               This is to certify that the above-named learner has satisfactorily completed the requirements for the grade level indicated.
             </p>
-            <div className="grid grid-cols-2 gap-2 pt-0.5">
-              <div>
-                <span className="font-semibold">Admitted to Grade:</span>{" "}
-                <span className="underline">{adviserRecord?.admitted_to_grade || "______"}</span>
+            <div className="space-y-1 pt-0.5">
+              <div className="flex items-baseline gap-2">
+                <span className="shrink-0">Admitted to Grade:</span>
+                <span className="flex-1 border-b border-black px-2 text-center font-semibold">
+                  {adviserRecord?.admitted_to_grade || "\u00A0"}
+                </span>
               </div>
-              <div>
-                <span className="font-semibold">Eligible for Admission to Grade:</span>{" "}
-                <span className="underline">{adviserRecord?.eligible_for_grade || "______"}</span>
+              <div className="flex items-baseline gap-2">
+                <span className="shrink-0">Eligible for Admission to Grade:</span>
+                <span className="flex-1 border-b border-black px-2 text-center font-semibold">
+                  {adviserRecord?.eligible_for_grade || "\u00A0"}
+                </span>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-4 pt-4 text-center">
+
+            <div className="grid grid-cols-2 gap-6 pt-3 text-center items-end">
               <div>
-                <div className="font-bold uppercase border-b border-zinc-700 pb-0.5">
-                  {section.adviser?.full_name || "Class Adviser"}
-                </div>
-                <div className="text-[9px]">Adviser</div>
-              </div>
-              <div>
-                <div className="font-bold uppercase border-b border-zinc-700 pb-0.5">
+                <div className="text-left text-[9px] mb-4">Approved:</div>
+                <div className="font-bold uppercase border-b border-black pb-0.5 text-[9.5px]">
                   {schoolSettings.principal_name}
                 </div>
-                <div className="text-[9px]">{schoolSettings.principal_designation}</div>
+                <div className="text-[9px] pt-0.5">School Head</div>
+              </div>
+              <div>
+                <div className="font-bold uppercase border-b border-black pb-0.5 text-[9.5px]">
+                  {section.adviser?.full_name || "\u00A0"}
+                </div>
+                <div className="text-[9px] pt-0.5">Adviser</div>
               </div>
             </div>
           </div>
 
-          {/* Cancellation of Eligibility to Transfer */}
-          <div className="border border-zinc-500 p-2 space-y-1.5 text-[10px]">
-            <div className="font-bold uppercase text-center text-[9.5px]">
+          {/* 5. Cancellation of Eligibility to Transfer (R45-R50) */}
+          <div className="pt-2 space-y-2 text-[9.5px]">
+            <div className="text-[10px] font-bold uppercase text-center">
               CANCELLATION OF ELIGIBILITY TO TRANSFER
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <span className="font-semibold">Admitted in:</span>{" "}
-                <span className="underline">{adviserRecord?.transfer_school || "____________"}</span>
+            <div className="grid grid-cols-12 gap-3 items-baseline">
+              <div className="col-span-7 flex items-baseline gap-1">
+                <span className="shrink-0">Admitted in:</span>
+                <span className="flex-1 border-b border-black px-1">
+                  {adviserRecord?.transfer_school || "\u00A0"}
+                </span>
               </div>
-              <div>
-                <span className="font-semibold">Date:</span>{" "}
-                <span className="underline">{adviserRecord?.transfer_date || "__________"}</span>
+              <div className="col-span-5 flex items-baseline gap-1">
+                <span className="shrink-0">Date:</span>
+                <span className="flex-1 border-b border-black px-1">
+                  {adviserRecord?.transfer_date || "\u00A0"}
+                </span>
               </div>
             </div>
-            <div className="pt-3 text-right">
-              <span className="inline-block text-center min-w-[160px]">
-                <div className="font-bold uppercase border-b border-zinc-700 pb-0.5">
-                  {schoolSettings.principal_name}
-                </div>
-                <div className="text-[9px]">School Head</div>
-              </span>
+            <div className="w-[52%] text-center pt-4">
+              <div className="font-bold uppercase border-b border-black pb-0.5 text-[9.5px]">
+                {schoolSettings.principal_name}
+              </div>
+              <div className="text-[9px] pt-0.5">School Head</div>
             </div>
           </div>
         </div>
@@ -436,6 +628,7 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
   const [viewMode, setViewMode] = useState<"summary" | "sf9">("sf9");
   const [summaryTerm, setSummaryTerm] = useState<"t1" | "t2" | "t3" | "finalGrade">("finalGrade");
   const [selectedLearnerId, setSelectedLearnerId] = useState<string>("");
+  const [includedSubjectKeys, setIncludedSubjectKeys] = useState<Set<string>>(new Set());
   const [isBatchPrinting, setIsBatchPrinting] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
@@ -452,13 +645,22 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
     if (!activeTerm?.id) return;
     setIsLoading(true);
     try {
-      const [list, settings] = await Promise.all([
+      const [list, settings, handledKeys] = await Promise.all([
         fetchClassesWithStats(activeTerm.id),
         schoolReferenceService.fetchSchoolSettings(),
+        isPrivileged
+          ? Promise.resolve(new Set<string>())
+          : fetchTeacherHandledSectionKeys(currentUser.id, activeTerm.school_year),
       ]);
       const visible = isPrivileged
         ? list
-        : list.filter((c) => c.section.adviser_id === currentUser.id);
+        : list.filter(
+            (c) =>
+              c.section.adviser_id === currentUser.id ||
+              handledKeys.has(
+                `${c.section.grade_level}_${c.section.section_name.trim().toLowerCase()}`
+              )
+          );
       setClasses(visible);
       setSchoolSettings(settings);
       setSelectedSectionId((prev) => {
@@ -468,7 +670,7 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
     } finally {
       setIsLoading(false);
     }
-  }, [activeTerm?.id, isPrivileged, currentUser.id]);
+  }, [activeTerm?.id, activeTerm?.school_year, isPrivileged, currentUser.id]);
 
   useEffect(() => {
     loadInitial();
@@ -478,6 +680,21 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
     () => classes.find((c) => c.section.id === selectedSectionId)?.section || null,
     [classes, selectedSectionId]
   );
+
+  const isSuperAdmin = currentUser.role === "Super Admin";
+  const isSectionAdviser = Boolean(
+    selectedSection && selectedSection.adviser_id === currentUser.id
+  );
+  const canPrintSF9 = Boolean(
+    isSuperAdmin || (currentUser.role === "Adviser" && isSectionAdviser)
+  );
+
+  useEffect(() => {
+    if (!canPrintSF9 && viewMode === "sf9") {
+      setViewMode("summary");
+      setIsBatchPrinting(false);
+    }
+  }, [canPrintSF9, viewMode]);
 
   const loadConsolidated = useCallback(async (sec: Section) => {
     setIsLoading(true);
@@ -501,9 +718,74 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
     }
   }, [selectedSection, loadConsolidated]);
 
+  const availableSf9Subjects = useMemo(() => {
+    const first = consolidated?.reports[0];
+    if (!first) return [];
+    return first.rows
+      .filter((r) => !r.isSubRow)
+      .map((r) => ({
+        key: r.key,
+        label: r.label,
+        group: r.group,
+        units: r.units,
+      }));
+  }, [consolidated]);
+
+  useEffect(() => {
+    if (!consolidated || availableSf9Subjects.length === 0) {
+      setIncludedSubjectKeys(new Set());
+      return;
+    }
+    const allKeys = availableSf9Subjects.map((s) => s.key);
+    try {
+      const storageKey = `eftnhs_sf9_subjects_${consolidated.section.id}`;
+      const raw = typeof window !== "undefined" ? window.localStorage.getItem(storageKey) : null;
+      if (raw) {
+        const parsed = JSON.parse(raw) as string[];
+        if (Array.isArray(parsed)) {
+          const validSaved = parsed.filter((k) => allKeys.includes(k));
+          setIncludedSubjectKeys(new Set(validSaved));
+          return;
+        }
+      }
+    } catch {
+      // Ignore storage read error
+    }
+    setIncludedSubjectKeys(new Set(allKeys));
+  }, [consolidated, availableSf9Subjects]);
+
+  const persistIncludedSubjects = (nextSet: Set<string>) => {
+    setIncludedSubjectKeys(nextSet);
+    if (!consolidated?.section?.id) return;
+    try {
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(
+          `eftnhs_sf9_subjects_${consolidated.section.id}`,
+          JSON.stringify(Array.from(nextSet))
+        );
+      }
+    } catch {
+      // Ignore storage quota error
+    }
+  };
+
+  const toggleSf9SubjectKey = (key: string) => {
+    const next = new Set(includedSubjectKeys);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    persistIncludedSubjects(next);
+  };
+
+  const filteredSf9Reports = useMemo(() => {
+    if (!consolidated) return [];
+    return consolidated.reports.map((rep) =>
+      filterSF9ReportByIncludedKeys(rep, consolidated.variant, includedSubjectKeys)
+    );
+  }, [consolidated, includedSubjectKeys]);
+
   const selectedReport = useMemo(
-    () => consolidated?.reports.find((r) => r.learner.id === selectedLearnerId) || null,
-    [consolidated, selectedLearnerId]
+    () => filteredSf9Reports.find((r) => r.learner.id === selectedLearnerId) || null,
+    [filteredSf9Reports, selectedLearnerId]
   );
 
   useEffect(() => {
@@ -628,10 +910,10 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
       <div className="bg-white rounded-2xl border border-sand-200 p-10 text-center space-y-3">
         <Award className="w-10 h-10 mx-auto text-sand-400" />
         <h3 className="text-sm font-bold text-cyprus-900">
-          No Advisory Class Assigned for SF9 Consolidation
+          No Advisory or Handled Class Found
         </h3>
         <p className="text-xs text-sand-600 max-w-md mx-auto">
-          Class Summary and SF9 generation are available for Class Advisers (on their assigned section) and School Heads / Admins.
+          Consolidated Class Summary is available for sections where you are assigned as Class Adviser or handle a subject. SF9 Report Card printing and adviser functions are available to the Super Admin and assigned Class Advisers.
         </p>
       </div>
     );
@@ -662,7 +944,7 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
         <div className="flex flex-wrap items-center gap-3">
           <div>
             <label htmlFor="sf9-section-select" className="block text-[11px] font-semibold text-sand-700 mb-0.5">
-              Advisory Class / Section
+              {canPrintSF9 ? "Advisory Class / Section" : "Class / Section (Handled Subjects)"}
             </label>
             <select
               id="sf9-section-select"
@@ -670,27 +952,47 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
               onChange={(e) => setSelectedSectionId(e.target.value)}
               className="px-3 py-2 rounded-xl border border-sand-300 bg-[#FAF8F5] text-cyprus-900 text-xs font-bold"
             >
-              {classes.map((c) => (
-                <option key={c.section.id} value={c.section.id}>
-                  Grade {c.section.grade_level} - {c.section.section_name} ({c.learnerCount} learners)
-                </option>
-              ))}
+              {classes.map((c) => {
+                const isAdv = c.section.adviser_id === currentUser.id;
+                const roleTag = isAdv
+                  ? " • Advisory"
+                  : isSuperAdmin
+                    ? " • Super Admin Access"
+                    : isPrivileged
+                      ? " • Oversight"
+                      : " • Subject Handled";
+                return (
+                  <option key={c.section.id} value={c.section.id}>
+                    Grade {c.section.grade_level} - {c.section.section_name} ({c.learnerCount} learners{roleTag})
+                  </option>
+                );
+              })}
             </select>
           </div>
 
-          <div className="flex items-center gap-1.5 pt-4">
-            <button
-              type="button"
-              onClick={() => setViewMode("sf9")}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-                viewMode === "sf9"
-                  ? "bg-cyprus-900 text-white"
-                  : "bg-sand-100 text-sand-800 hover:bg-sand-200"
-              }`}
-            >
-              <Award className="w-3.5 h-3.5" />
-              <span>SF9 Report Cards</span>
-            </button>
+          <div className="flex items-center gap-1.5 pt-4 flex-wrap">
+            {canPrintSF9 ? (
+              <button
+                type="button"
+                onClick={() => setViewMode("sf9")}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                  viewMode === "sf9"
+                    ? "bg-cyprus-900 text-white"
+                    : "bg-sand-100 text-sand-800 hover:bg-sand-200"
+                }`}
+              >
+                <Award className="w-3.5 h-3.5" />
+                <span>SF9 Report Cards</span>
+              </button>
+            ) : (
+              <span
+                className="px-3 py-2 rounded-xl text-[11px] font-semibold bg-sand-100 text-sand-700 border border-sand-200 flex items-center gap-1.5"
+                title="Only the Super Admin or users with the Adviser role assigned to this section can print SF9 Report Cards."
+              >
+                <Lock className="w-3.5 h-3.5 text-sand-600" />
+                <span>SF9 Printing: Advisers &amp; Super Admin Only</span>
+              </span>
+            )}
             <button
               type="button"
               onClick={() => setViewMode("summary")}
@@ -737,7 +1039,7 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
               </button>
             </>
           )}
-          {viewMode === "sf9" && consolidated && consolidated.learners.length > 0 && (
+          {viewMode === "sf9" && canPrintSF9 && consolidated && consolidated.learners.length > 0 && (
             <>
               <button
                 type="button"
@@ -761,6 +1063,18 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
         </div>
       </div>
 
+      {isSectionAdviser && currentUser.role !== "Adviser" && !isSuperAdmin && (
+        <div
+          role="status"
+          className="print:hidden p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+          <span>
+            You are assigned as section adviser for Grade {selectedSection?.grade_level} - {selectedSection?.section_name}, but your account role is currently <strong>{currentUser.role}</strong>. Ask an Admin to update your role to <strong>Adviser</strong> in Personnel Settings to unlock SF9 printing.
+          </span>
+        </div>
+      )}
+
       {isLoading ? (
         <div className="py-14 text-center text-xs text-sand-600 space-y-2">
           <RefreshCw className="w-6 h-6 animate-spin mx-auto text-cyprus-800" />
@@ -776,7 +1090,7 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
             Open the &ldquo;Class Management&rdquo; tab to enroll learners and connect subjects first.
           </p>
         </div>
-      ) : viewMode === "summary" ? (
+      ) : viewMode === "summary" || !canPrintSF9 ? (
         /* CONSOLIDATED CLASS SUMMARY VIEW */
         <div className="bg-white rounded-2xl border border-sand-200 p-5 shadow-xs space-y-4 print:border-none print:shadow-none print:p-0">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sand-200 pb-3">
@@ -888,13 +1202,71 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
       ) : (
         /* SF9 REPORT CARDS VIEW */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Learner Selector Sidebar (Hidden on Print) */}
+          {/* Learner Selector & Subjects Included Sidebar (Hidden on Print) */}
           <div className="print:hidden lg:col-span-3 space-y-4">
+            {/* SF9 Subject Filter */}
+            {availableSf9Subjects.length > 0 && (
+              <div className="bg-white rounded-2xl border border-sand-200 p-3 shadow-xs space-y-2">
+                <div className="flex items-center justify-between gap-2 px-1 pb-1.5 border-b border-sand-200">
+                  <span className="text-xs font-bold text-cyprus-900">
+                    Subjects in SF9 ({includedSubjectKeys.size}/{availableSf9Subjects.length})
+                  </span>
+                  <div className="flex items-center gap-2 text-[10px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        persistIncludedSubjects(new Set(availableSf9Subjects.map((s) => s.key)))
+                      }
+                      className="text-emerald-700 hover:underline cursor-pointer"
+                    >
+                      All
+                    </button>
+                    <span className="text-sand-300">|</span>
+                    <button
+                      type="button"
+                      onClick={() => persistIncludedSubjects(new Set())}
+                      className="text-crimson-700 hover:underline cursor-pointer"
+                    >
+                      None
+                    </button>
+                  </div>
+                </div>
+                <div className="max-h-48 overflow-y-auto space-y-1 pr-1">
+                  {availableSf9Subjects.map((subj) => {
+                    const checked = includedSubjectKeys.has(subj.key);
+                    return (
+                      <label
+                        key={subj.key}
+                        className="flex items-start gap-2 px-2 py-1.5 rounded-lg hover:bg-sand-50 text-xs text-cyprus-900 cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleSf9SubjectKey(subj.key)}
+                          className="mt-0.5 rounded border-sand-300 text-[#0F3D2E] focus:ring-cyprus-700 shrink-0"
+                        />
+                        <span className="min-w-0 leading-snug">
+                          <span className="font-medium block truncate" title={subj.label}>
+                            {subj.label}
+                          </span>
+                          {consolidated.variant !== "JHS_MATATAG" && (
+                            <span className="text-[10px] text-sand-600">
+                              {subj.group} • {subj.units}u
+                            </span>
+                          )}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="bg-white rounded-2xl border border-sand-200 p-3 shadow-xs space-y-2 max-h-[540px] overflow-y-auto">
               <div className="text-xs font-bold text-cyprus-900 px-2 pb-1 border-b border-sand-200">
-                Learners ({consolidated.reports.length})
+                Learners ({filteredSf9Reports.length})
               </div>
-              {consolidated.reports.map((rep) => {
+              {filteredSf9Reports.map((rep) => {
                 const active = rep.learner.id === selectedLearnerId;
                 return (
                   <button
@@ -1017,15 +1389,29 @@ export const ConsolidatedSF9Panel: React.FC<ConsolidatedSF9PanelProps> = ({
           </div>
 
           {/* Printable SF9 Card Area */}
-          <div className="lg:col-span-9 print:col-span-12 space-y-6">
+          <div className="lg:col-span-9 print:col-span-12 space-y-4 overflow-x-auto print:overflow-visible">
+            <div className="print:hidden text-[11px] text-sand-700 bg-[#FAF8F5] border border-sand-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+              <span>
+                <strong>Print Preview Format:</strong> DepEd SF9 Official Bifold Landscape (
+                {consolidated.variant === "JHS_MATATAG"
+                  ? "JHS — Grades 7–10"
+                  : consolidated.variant === "SSHS_TECHPRO"
+                    ? "SHS — TechPro Track"
+                    : consolidated.variant === "SSHS_ACADEMIC"
+                      ? "SHS — Academic Track"
+                      : "SHS — Grade 12"}
+                )
+              </span>
+              <span className="text-[10px] text-sand-600">Matches A4 Landscape print output</span>
+            </div>
             {isBatchPrinting ? (
-              consolidated.reports.map((rep, idx) => (
+              filteredSf9Reports.map((rep, idx) => (
                 <SF9CardSheet
                   key={rep.learner.id}
                   data={consolidated}
                   report={rep}
                   schoolSettings={schoolSettings}
-                  isBatchLast={idx === consolidated.reports.length - 1}
+                  isBatchLast={idx === filteredSf9Reports.length - 1}
                 />
               ))
             ) : (

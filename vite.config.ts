@@ -80,6 +80,9 @@ export default defineConfig({
       }
     })
   ],
+  optimizeDeps: {
+    include: ["xlsx"],
+  },
   build: {
     target: "esnext",
     rollupOptions: {

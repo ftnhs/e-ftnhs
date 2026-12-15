@@ -1,4 +1,4 @@
-export type UserRole = "Super Admin" | "School Head" | "Teacher" | "Non-Teaching";
+export type UserRole = "Super Admin" | "School Head" | "Adviser" | "Teacher" | "Non-Teaching";
 export type UserStatus = "Pending" | "Approved" | "Rejected";
 
 export interface Profile {
@@ -560,6 +560,7 @@ export interface StudentGrade {
   gender: "Male" | "Female";
   ww_scores: number[];
   pt_scores: number[];
+  ex_scores?: number[];
   qa_score: number;
   ww_total: number;
   ww_percentage_score: number;
@@ -590,6 +591,7 @@ export interface ClassRecord {
   qa_weight: number;
   ww_max_scores: number[];
   pt_max_scores: number[];
+  ex_max_scores?: number[];
   qa_max_score: number;
   status: "Active" | "Locked" | "Submitted";
   created_at?: string;

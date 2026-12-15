@@ -146,6 +146,17 @@ export function getCurriculumAssessmentWeights(
   return { wwWeight: 0.2, ptWeight: 0.6, qaWeight: 0.2 };
 }
 
+export interface ComputedExamBreakdown {
+  st1: number;
+  st2: number;
+  te: number;
+  wsSt1: number;
+  wsSt2: number;
+  wsTe: number;
+  exPS: number;
+  exWS: number;
+}
+
 export interface ComputedStudentRowScores {
   wwTotal: number;
   wwPS: number;
@@ -158,10 +169,72 @@ export interface ComputedStudentRowScores {
   initialGrade: number;
   transmutedGrade: number;
   remarks: "Passed" | "Failed" | "Did Not Meet Expectations";
+  examBreakdown?: ComputedExamBreakdown;
+}
+
+export const EXAM_SUBWEIGHTS = {
+  st1: 30,
+  st2: 30,
+  te: 40,
+} as const;
+
+/**
+ * Returns standard DepEd item counts for Summative Tests & Term Examination
+ * (DO 9/15 s. 2026): JHS (25 / 25 / 50) vs SHS (30 / 30 / 60).
+ */
+export function getDepEdStandardExamHps(
+  gradeLevel?: number | null,
+  curriculumType?: CurriculumType | string | null
+): { st1Max: number; st2Max: number; teMax: number; isShs: boolean } {
+  const isShs =
+    (typeof gradeLevel === "number" && gradeLevel >= 11) ||
+    Boolean(curriculumType && /(SSHS|SHS)/i.test(curriculumType));
+  return isShs
+    ? { st1Max: 30, st2Max: 30, teMax: 60, isShs: true }
+    : { st1Max: 25, st2Max: 25, teMax: 50, isShs: false };
 }
 
 /**
- * Computes exact weighted percentages and transmuted grade for a single student row
+ * Computes WS ST1 (30), WS ST2 (30), WS TE (40), Exam PS (100), and Exam WS
+ * matching the official DepEd 3-Term Excel E-Class Record.
+ */
+export function computeExamBreakdown(
+  exScores: number[],
+  exMaxScores: number[],
+  qaWeight: number,
+  fallbackQaScore = 0,
+  fallbackQaMaxScore = 0
+): ComputedExamBreakdown {
+  const st1 = Number(exScores[0]) || 0;
+  const st2 = Number(exScores[1]) || 0;
+  const te = Number(exScores[2]) || 0;
+
+  const st1Max = Number(exMaxScores[0]) || 0;
+  const st2Max = Number(exMaxScores[1]) || 0;
+  const teMax = Number(exMaxScores[2]) || 0;
+
+  if (st1Max <= 0 && st2Max <= 0 && teMax <= 0 && fallbackQaMaxScore > 0 && fallbackQaScore > 0) {
+    const exPS = Number(((fallbackQaScore / fallbackQaMaxScore) * 100).toFixed(2));
+    const exWS = Number((exPS * qaWeight).toFixed(2));
+    return { st1, st2, te, wsSt1: 0, wsSt2: 0, wsTe: 0, exPS, exWS };
+  }
+
+  const wsSt1Raw = st1Max > 0 ? (st1 / st1Max) * EXAM_SUBWEIGHTS.st1 : 0;
+  const wsSt2Raw = st2Max > 0 ? (st2 / st2Max) * EXAM_SUBWEIGHTS.st2 : 0;
+  const wsTeRaw = teMax > 0 ? (te / teMax) * EXAM_SUBWEIGHTS.te : 0;
+
+  const wsSt1 = Number(wsSt1Raw.toFixed(2));
+  const wsSt2 = Number(wsSt2Raw.toFixed(2));
+  const wsTe = Number(wsTeRaw.toFixed(2));
+  const exPS = Number((wsSt1Raw + wsSt2Raw + wsTeRaw).toFixed(2));
+  const exWS = Number((exPS * qaWeight).toFixed(2));
+
+  return { st1, st2, te, wsSt1, wsSt2, wsTe, exPS, exWS };
+}
+
+/**
+ * Computes exact weighted percentages and transmuted grade for a single student row.
+ * Supports both ST1/ST2/TE breakdown arrays and legacy single qaScore inputs.
  */
 export function computeStudentRowGrades(
   wwScores: number[],
@@ -172,7 +245,9 @@ export function computeStudentRowGrades(
   qaMaxScore: number,
   wwWeight: number,
   ptWeight: number,
-  qaWeight: number
+  qaWeight: number,
+  exScores?: number[],
+  exMaxScores?: number[]
 ): ComputedStudentRowScores {
   // 1. Written Works Total & Percentage Score
   const wwTotal = wwScores.reduce((sum, score) => sum + (Number(score) || 0), 0);
@@ -186,10 +261,26 @@ export function computeStudentRowGrades(
   const ptPS = ptMaxTotal > 0 ? Number(((ptTotal / ptMaxTotal) * 100).toFixed(2)) : 0;
   const ptWS = Number((ptPS * ptWeight).toFixed(2));
 
-  // 3. Quarterly/Term Exam Percentage Score
-  const safeQA = Number(qaScore) || 0;
-  const qaPS = qaMaxScore > 0 ? Number(((safeQA / qaMaxScore) * 100).toFixed(2)) : 0;
-  const qaWS = Number((qaPS * qaWeight).toFixed(2));
+  // 3. Examinations (ST1 / ST2 / TE or Legacy QA)
+  let qaPS = 0;
+  let qaWS = 0;
+  let examBreakdown: ComputedExamBreakdown | undefined;
+
+  if (exScores || (exMaxScores && exMaxScores.some((m) => m > 0))) {
+    examBreakdown = computeExamBreakdown(
+      exScores || [0, 0, 0],
+      exMaxScores || [0, 0, 0],
+      qaWeight,
+      qaScore,
+      qaMaxScore
+    );
+    qaPS = examBreakdown.exPS;
+    qaWS = examBreakdown.exWS;
+  } else {
+    const safeQA = Number(qaScore) || 0;
+    qaPS = qaMaxScore > 0 ? Number(((safeQA / qaMaxScore) * 100).toFixed(2)) : 0;
+    qaWS = Number((qaPS * qaWeight).toFixed(2));
+  }
 
   // 4. Initial Grade = Sum of Weighted Scores
   const initialGrade = Number((wwWS + ptWS + qaWS).toFixed(2));
@@ -211,6 +302,7 @@ export function computeStudentRowGrades(
     initialGrade,
     transmutedGrade,
     remarks,
+    examBreakdown,
   };
 }
 
@@ -239,6 +331,33 @@ export function getSF9PerformanceDescriptor(
   if (rounded >= 75) return { descriptor: "Connecting", remarks: "Passed" };
   if (rounded >= 65) return { descriptor: "Developing", remarks: "Failed" };
   return { descriptor: "Emerging", remarks: "Failed" };
+}
+
+/**
+ * Returns true when curriculum uses the Old DepEd Order No. 8 s. 2015 descriptors.
+ */
+export function isOldShsCurriculum(
+  curriculumType?: CurriculumType | string | null
+): boolean {
+  return Boolean(
+    curriculumType &&
+      (curriculumType.startsWith("Old SHS") || curriculumType.startsWith("SHS "))
+  );
+}
+
+/**
+ * Returns accessible Tailwind badge classes corresponding to DepEd HELPER descriptor bands.
+ */
+export function getDescriptorBadgeClass(grade: number | null | undefined): string {
+  if (grade === null || grade === undefined || Number.isNaN(grade) || grade <= 0) {
+    return "bg-sand-100 text-sand-700";
+  }
+  const rounded = Math.round(grade);
+  if (rounded >= 90) return "bg-teal-100 text-teal-900";
+  if (rounded >= 80) return "bg-sky-100 text-sky-900";
+  if (rounded >= 75) return "bg-amber-100 text-amber-900";
+  if (rounded >= 65) return "bg-orange-100 text-orange-900";
+  return "bg-crimson-100 text-crimson-800";
 }
 
 /**

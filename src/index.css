@@ -184,11 +184,22 @@ dialog::backdrop {
   overscroll-behavior: contain;
 }
 
-/* Print Layout Normalization (8.5in x 13in Folio, 0.5in margins) */
+/* Print Layout Normalization (8.5in x 13in Folio default, plus A4 Landscape for SF9) */
+@page sf9-landscape {
+  size: A4 landscape;
+  margin: 0.22in 0.28in;
+}
+
 @media print {
   @page {
     size: 8.5in 13in;
     margin: 0.5in;
+  }
+
+  .sf9-print-page {
+    page: sf9-landscape;
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 
   html,

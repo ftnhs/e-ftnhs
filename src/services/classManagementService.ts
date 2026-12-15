@@ -354,9 +354,203 @@ export async function updateLearner(
   return data as Learner;
 }
 
+export interface LearnerEcrSubjectConflict {
+  classRecordId: string;
+  subjectName: string;
+  subjectCode: string;
+  termNumber: 1 | 2 | 3;
+  teacherName: string | null;
+  transmutedGrade: number;
+  hasScores: boolean;
+}
+
+export interface BlockedLearnerDeletion {
+  learner: Learner;
+  conflicts: LearnerEcrSubjectConflict[];
+}
+
+interface JoinedGradeRecordMeta {
+  id: string;
+  term_number: number;
+  subject?: { subject_name: string; subject_code: string } | null;
+  teacher?: { full_name: string } | null;
+}
+
+interface GradeCheckRow {
+  class_record_id: string;
+  learner_id: string | null;
+  student_lrn: string | null;
+  student_name: string;
+  ww_scores?: number[] | null;
+  pt_scores?: number[] | null;
+  qa_score?: number | null;
+  initial_grade?: number | null;
+  transmuted_grade?: number | null;
+  class_record?: JoinedGradeRecordMeta | null;
+}
+
+/**
+ * Checks whether any target learners already have records or grades in any Subject E-Class Record
+ * across Terms 1-3 of the school year. Learners with ECR records/grades cannot be deleted.
+ */
+export async function checkLearnersEcrRecords(
+  section: Section,
+  targetLearners: Learner[]
+): Promise<{
+  blocked: BlockedLearnerDeletion[];
+  deletable: Learner[];
+}> {
+  if (targetLearners.length === 0) {
+    return { blocked: [], deletable: [] };
+  }
+
+  const siblings = await getSiblingSectionsInSchoolYear(section);
+  const siblingIds = siblings.map((s) => s.id);
+  const targetIds = targetLearners.map((l) => l.id);
+
+  // 1. Fetch class_records in all sibling terms of this section
+  const { data: sectionRecordsData } = await supabase
+    .from("class_records")
+    .select(`
+      id,
+      term_number,
+      subject:subjects_catalog!class_records_subject_id_fkey(subject_name, subject_code),
+      teacher:profiles!class_records_teacher_id_fkey(full_name)
+    `)
+    .in("section_id", siblingIds);
+
+  const sectionRecords = (sectionRecordsData || []) as unknown as JoinedGradeRecordMeta[];
+  const recordById = new Map<string, JoinedGradeRecordMeta>();
+  for (const r of sectionRecords) {
+    recordById.set(r.id, r);
+  }
+  const sectionRecordIds = sectionRecords.map((r) => r.id);
+
+  // 2. Fetch matching student_grades by section class_records AND by direct learner_id FK
+  const [byRecordRes, byLearnerRes] = await Promise.all([
+    sectionRecordIds.length > 0
+      ? supabase
+          .from("student_grades")
+          .select("class_record_id, learner_id, student_lrn, student_name, ww_scores, pt_scores, qa_score, initial_grade, transmuted_grade")
+          .in("class_record_id", sectionRecordIds)
+      : Promise.resolve({ data: [] }),
+    supabase
+      .from("student_grades")
+      .select(`
+        class_record_id,
+        learner_id,
+        student_lrn,
+        student_name,
+        ww_scores,
+        pt_scores,
+        qa_score,
+        initial_grade,
+        transmuted_grade,
+        class_record:class_records!student_grades_class_record_id_fkey(
+          id,
+          term_number,
+          subject:subjects_catalog!class_records_subject_id_fkey(subject_name, subject_code),
+          teacher:profiles!class_records_teacher_id_fkey(full_name)
+        )
+      `)
+      .in("learner_id", targetIds),
+  ]);
+
+  const allGradeRows: GradeCheckRow[] = [
+    ...((byRecordRes.data || []) as GradeCheckRow[]),
+    ...((byLearnerRes.data || []) as unknown as GradeCheckRow[]),
+  ];
+
+  const normName = (v?: string | null) =>
+    (v || "").trim().toLowerCase().replace(/\s+/g, " ");
+
+  const blocked: BlockedLearnerDeletion[] = [];
+  const deletable: Learner[] = [];
+
+  for (const learner of targetLearners) {
+    const cleanLrn = (learner.lrn || "").trim();
+    const cleanName = normName(learner.full_name);
+
+    const conflictMap = new Map<string, LearnerEcrSubjectConflict>();
+
+    for (const g of allGradeRows) {
+      const matchesId = Boolean(g.learner_id && g.learner_id === learner.id);
+      const matchesLrn = Boolean(cleanLrn && (g.student_lrn || "").trim() === cleanLrn);
+      const matchesName = Boolean(cleanName && normName(g.student_name) === cleanName);
+
+      if (!matchesId && !matchesLrn && !matchesName) continue;
+
+      const crMeta = g.class_record || recordById.get(g.class_record_id);
+      const termNumber = ((crMeta?.term_number as 1 | 2 | 3) || 1);
+      const subjectName = crMeta?.subject?.subject_name || "Assigned Subject ECR";
+      const subjectCode = crMeta?.subject?.subject_code || "";
+      const teacherName = crMeta?.teacher?.full_name || null;
+
+      const hasScores =
+        (Array.isArray(g.ww_scores) && g.ww_scores.some((n) => Number(n) > 0)) ||
+        (Array.isArray(g.pt_scores) && g.pt_scores.some((n) => Number(n) > 0)) ||
+        Number(g.qa_score || 0) > 0 ||
+        Number(g.initial_grade || 0) > 0;
+
+      const dedupeKey = `${g.class_record_id}`;
+      if (!conflictMap.has(dedupeKey)) {
+        conflictMap.set(dedupeKey, {
+          classRecordId: g.class_record_id,
+          subjectName,
+          subjectCode,
+          termNumber,
+          teacherName,
+          transmutedGrade: Number(g.transmuted_grade || 0),
+          hasScores,
+        });
+      }
+    }
+
+    if (conflictMap.size > 0) {
+      const conflicts = Array.from(conflictMap.values()).sort(
+        (a, b) => a.termNumber - b.termNumber || a.subjectName.localeCompare(b.subjectName)
+      );
+      blocked.push({ learner, conflicts });
+    } else {
+      deletable.push(learner);
+    }
+  }
+
+  return { blocked, deletable };
+}
+
 export async function deleteLearner(learnerId: string): Promise<void> {
   const { error } = await supabase.from("learners").delete().eq("id", learnerId);
   if (error) throw error;
+}
+
+export async function deleteLearnersBulk(
+  section: Section,
+  targetLearners: Learner[]
+): Promise<number> {
+  if (targetLearners.length === 0) return 0;
+
+  const targetIds = targetLearners.map((l) => l.id);
+  const { error } = await supabase.from("learners").delete().in("id", targetIds);
+  if (error) throw error;
+
+  // Also clean up sibling term copies matching the same LRNs in this school year's section
+  const lrns = Array.from(
+    new Set(targetLearners.map((l) => (l.lrn || "").trim()).filter((v) => v.length > 0))
+  );
+  if (lrns.length > 0) {
+    const siblings = await getSiblingSectionsInSchoolYear(section);
+    const otherSiblingIds = siblings.map((s) => s.id).filter((id) => id !== section.id);
+    if (otherSiblingIds.length > 0) {
+      await supabase
+        .from("learners")
+        .delete()
+        .in("section_id", otherSiblingIds)
+        .in("lrn", lrns);
+    }
+  }
+
+  return targetIds.length;
 }
 
 export async function syncSectionLearnersAcrossSchoolYear(sourceSection: Section): Promise<number> {
@@ -638,7 +832,78 @@ export async function fetchSchoolTermsAndFaculty(): Promise<{
   return {
     terms: (termsRes.data || []) as AcademicTerm[],
     faculty: ((facRes.data || []) as Profile[]).filter(
-      (p) => p.is_teaching === true || p.role === "Teacher" || p.role === "Super Admin"
+      (p) =>
+        p.is_teaching === true ||
+        p.role === "Teacher" ||
+        p.role === "Adviser" ||
+        p.role === "Super Admin"
     ),
   };
+}
+
+/**
+ * Returns a Set of normalized "${grade_level}_${section_name}" keys for every section
+ * in the school year where the teacher handles at least one subject.
+ */
+export async function fetchTeacherHandledSectionKeys(
+  teacherId: string,
+  schoolYear?: string | null
+): Promise<Set<string>> {
+  const keys = new Set<string>();
+  if (!teacherId) return keys;
+
+  let syTermIds: string[] = [];
+  if (schoolYear) {
+    const { data: syTerms } = await supabase
+      .from("academic_terms")
+      .select("id")
+      .eq("school_year", schoolYear);
+    syTermIds = (syTerms || []).map((t: { id: string }) => t.id);
+  }
+
+  const addSec = (sec?: { grade_level?: number; section_name?: string } | null) => {
+    if (!sec || !sec.grade_level || !sec.section_name) return;
+    keys.add(`${sec.grade_level}_${sec.section_name.trim().toLowerCase()}`);
+  };
+
+  let ssQuery = supabase
+    .from("section_subjects")
+    .select("section:sections(grade_level, section_name)")
+    .eq("teacher_id", teacherId);
+  let loadsQuery = supabase
+    .from("teacher_subject_loads")
+    .select("section:sections(grade_level, section_name)")
+    .eq("teacher_id", teacherId);
+  let schedQuery = supabase
+    .from("schedule_entries")
+    .select("section:sections(grade_level, section_name)")
+    .eq("teacher_id", teacherId);
+  let crQuery = supabase
+    .from("class_records")
+    .select("section:sections(grade_level, section_name)")
+    .eq("teacher_id", teacherId);
+
+  if (syTermIds.length > 0) {
+    ssQuery = ssQuery.in("term_id", syTermIds);
+    loadsQuery = loadsQuery.in("term_id", syTermIds);
+    schedQuery = schedQuery.in("term_id", syTermIds);
+    crQuery = crQuery.in("term_id", syTermIds);
+  }
+
+  const [ssRes, loadsRes, schedRes, crRes] = await Promise.all([
+    ssQuery,
+    loadsQuery,
+    schedQuery,
+    crQuery,
+  ]);
+
+  for (const res of [ssRes, loadsRes, schedRes, crRes]) {
+    for (const row of (res.data || []) as Array<{
+      section?: { grade_level?: number; section_name?: string } | null;
+    }>) {
+      addSec(row.section);
+    }
+  }
+
+  return keys;
 }

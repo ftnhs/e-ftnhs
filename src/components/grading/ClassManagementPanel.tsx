@@ -16,20 +16,23 @@ import {
   enrollLearner,
   bulkImportLearnersToSection,
   updateLearner,
-  deleteLearner,
+  checkLearnersEcrRecords,
+  deleteLearnersBulk,
   syncSectionLearnersAcrossSchoolYear,
   fetchSectionSubjects,
   upsertSectionSubject,
   deleteSectionSubject,
   syncSectionSubjectsFromLoads,
   type ClassOverviewItem,
+  type BlockedLearnerDeletion,
 } from "../../services/classManagementService";
 import { inferCurriculumAndUnits } from "../../services/transmutationEngine";
 import {
-  parseSF1File,
   parseSF1Text,
   type SF1ParseResult,
 } from "../../services/sf1ParserService";
+import { detectAndParseClassFile } from "../../services/ecrParserService";
+import { matchTeacherFromMetadata } from "../../services/classImportService";
 import {
   Users,
   BookOpen,
@@ -123,16 +126,29 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
   const [newBirthdate, setNewBirthdate] = useState<string>("");
   const [isAddingLearner, setIsAddingLearner] = useState<boolean>(false);
 
-  // Bulk Import modal (AI-Assisted DepEd SF1 Importer)
+  // Bulk Import modal (AI-Assisted DepEd SF1 / ECR Importer)
   const [isBulkOpen, setIsBulkOpen] = useState<boolean>(false);
   const [bulkText, setBulkText] = useState<string>("");
+  const [bulkFileName, setBulkFileName] = useState<string>("");
+  const [bulkError, setBulkError] = useState<string | null>(null);
+  const [bulkDetectedNotice, setBulkDetectedNotice] = useState<string | null>(null);
   const [sf1Preview, setSf1Preview] = useState<SF1ParseResult | null>(null);
   const [isParsingBulk, setIsParsingBulk] = useState<boolean>(false);
   const [isImportingBulk, setIsImportingBulk] = useState<boolean>(false);
+  const [autoAssignSf1Adviser, setAutoAssignSf1Adviser] = useState<boolean>(true);
 
   // Full SF1 Learner Profile Modal
   const [editingLearner, setEditingLearner] = useState<Learner | null>(null);
   const [isSavingLearnerProfile, setIsSavingLearnerProfile] = useState<boolean>(false);
+
+  // Bulk Selection & Protected Deletion State
+  const [selectedLearnerIds, setSelectedLearnerIds] = useState<Set<string>>(new Set());
+  const [isCheckingDelete, setIsCheckingDelete] = useState<boolean>(false);
+  const [isDeletingLearners, setIsDeletingLearners] = useState<boolean>(false);
+  const [deleteConflictModal, setDeleteConflictModal] = useState<{
+    blocked: BlockedLearnerDeletion[];
+    deletable: Learner[];
+  } | null>(null);
 
   // Connect Subject form state
   const [showAllGradeSubjects, setShowAllGradeSubjects] = useState<boolean>(false);
@@ -175,8 +191,12 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
     [classes, selectedSectionId]
   );
 
+  const isSuperAdmin = currentUser.role === "Super Admin";
   const canManageSelectedClass = Boolean(
-    selectedClass && (isPrivileged || selectedClass.adviser_id === currentUser.id)
+    selectedClass && (isSuperAdmin || selectedClass.adviser_id === currentUser.id)
+  );
+  const canUploadSF1 = Boolean(
+    selectedClass && (isSuperAdmin || (currentUser.role === "Adviser" && selectedClass.adviser_id === currentUser.id))
   );
 
   const loadSectionDetails = useCallback(async (section: Section) => {
@@ -188,6 +208,7 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
       ]);
       setLearners(lList);
       setSectionSubjects(sList);
+      setSelectedLearnerIds(new Set());
     } finally {
       setIsLoadingDetails(false);
     }
@@ -279,6 +300,8 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
 
   const handleBulkTextAnalyze = (textVal: string) => {
     setBulkText(textVal);
+    setBulkError(null);
+    setBulkDetectedNotice(null);
     if (!textVal.trim()) {
       setSf1Preview(null);
       return;
@@ -295,28 +318,53 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
     e.preventDefault();
     if (!selectedClass) return;
 
+    if (!canUploadSF1) {
+      setBulkError("Only Super Admin and users with the Adviser role can bulk-populate learners for this section.");
+      return;
+    }
+
     const preview = sf1Preview || (bulkText.trim() ? parseSF1Text(bulkText) : null);
     if (!preview || preview.learners.length === 0) {
-      showMessage(
-        "No valid learner rows detected. Upload a DepEd SF1 (.xlsx/.csv) file or paste learner rows.",
-        "error"
+      setBulkError(
+        "No valid learner rows detected. Upload a DepEd SF1 (.xls/.xlsx/.csv) or ECR (.xlsx) file, or paste learner rows."
       );
       return;
     }
 
     setIsImportingBulk(true);
+    setBulkError(null);
     try {
       const count = await bulkImportLearnersToSection(selectedClass, preview.learners, true);
+      let adviserMsg = "";
+      if (isPrivileged && autoAssignSf1Adviser && preview.metadata.adviserName) {
+        const matchedAdv = matchTeacherFromMetadata(facultyList, preview.metadata.adviserName);
+        if (matchedAdv && matchedAdv.id !== selectedClass.adviser_id) {
+          await updateSectionAdviserAndTrack(
+            selectedClass,
+            matchedAdv.id,
+            selectedClass.track_strand || null,
+            true
+          );
+          adviserMsg = ` • Adviser set to ${matchedAdv.full_name}`;
+        }
+      }
       setBulkText("");
+      setBulkFileName("");
+      setBulkDetectedNotice(null);
       setSf1Preview(null);
       setIsBulkOpen(false);
       showMessage(
-        `Enrolled ${count} learners (${preview.detectedFormat}) into Grade ${selectedClass.grade_level} - ${selectedClass.section_name} across SY terms.`
+        `Enrolled ${count} learners with full SF1 details (${preview.detectedFormat}) into Grade ${selectedClass.grade_level} - ${selectedClass.section_name} across SY terms${adviserMsg}.`
       );
       await Promise.all([loadSectionDetails(selectedClass), loadClasses()]);
+      onDataSynced?.();
     } catch (err) {
       console.error(err);
-      showMessage("Bulk import failed. Check LRN formatting and uniqueness.", "error");
+      setBulkError(
+        err instanceof Error
+          ? `Bulk import failed: ${err.message}`
+          : "Bulk import failed. Check LRN formatting and uniqueness."
+      );
     } finally {
       setIsImportingBulk(false);
     }
@@ -324,19 +372,48 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
 
   const handleBulkFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || !selectedClass) return;
     setIsParsingBulk(true);
+    setBulkFileName(file.name);
+    setBulkError(null);
+    setBulkDetectedNotice(null);
+    setSf1Preview(null);
+
     try {
-      const parsed = await parseSF1File(file);
-      setSf1Preview(parsed);
-      if (file.name.toLowerCase().endsWith(".csv") || file.name.toLowerCase().endsWith(".tsv")) {
-        setBulkText(await file.text());
+      const result = await detectAndParseClassFile(file);
+
+      if (result.kind === "sf1") {
+        if (!canUploadSF1) {
+          setBulkError(
+            "Only Super Admin and Class Advisers (with Adviser role) can upload SF1 files to populate section learners."
+          );
+          return;
+        }
+        if (result.sf1.learners.length === 0) {
+          setBulkError(
+            result.sf1.warnings.join(" ") ||
+              "No learner rows were detected in this SF1 file."
+          );
+          return;
+        }
+        setSf1Preview(result.sf1);
+        if (file.name.toLowerCase().endsWith(".csv") || file.name.toLowerCase().endsWith(".tsv")) {
+          setBulkText(await file.text());
+        } else {
+          setBulkText(`[SF1 Detected: ${file.name} — ${result.sf1.learners.length} learners ready]`);
+        }
       } else {
-        setBulkText(`[Parsed file: ${file.name} — ${parsed.learners.length} learners ready for review]`);
+        setBulkError(
+          `"${file.name}" is an E-Class Record (${result.ecr.metadata.subjectName || "Subject"}). Only DepEd School Form 1 (SF1) files are accepted for class enrollment. Please upload E-Class Records in the Subject E-Class Record tab.`
+        );
       }
     } catch (err) {
       console.error(err);
-      showMessage("Failed to read SF1 file. Please ensure it is a valid .xlsx or .csv file.", "error");
+      setBulkError(
+        err instanceof Error
+          ? err.message
+          : "Failed to read file. Please ensure it is a valid .xlsx, .xls, .xlsm, or .csv file."
+      );
     } finally {
       setIsParsingBulk(false);
       e.target.value = "";
@@ -407,20 +484,90 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
     }
   };
 
-  const handleDeleteLearner = async (learner: Learner) => {
-    if (!selectedClass) return;
-    if (!window.confirm(`Remove ${learner.full_name} (LRN: ${learner.lrn}) from this class?`)) {
-      return;
+  const selectedLearners = useMemo(
+    () => learners.filter((l) => selectedLearnerIds.has(l.id)),
+    [learners, selectedLearnerIds]
+  );
+
+  const allLearnersSelected = learners.length > 0 && selectedLearnerIds.size === learners.length;
+
+  const toggleSelectAllLearners = () => {
+    if (allLearnersSelected) {
+      setSelectedLearnerIds(new Set());
+    } else {
+      setSelectedLearnerIds(new Set(learners.map((l) => l.id)));
     }
+  };
+
+  const toggleSelectLearner = (id: string) => {
+    setSelectedLearnerIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const performConfirmedLearnerDeletion = async (targetList: Learner[]) => {
+    if (!selectedClass || targetList.length === 0) return;
+    setIsDeletingLearners(true);
     try {
-      await deleteLearner(learner.id);
-      setLearners((prev) => prev.filter((l) => l.id !== learner.id));
-      showMessage("Learner removed.");
-      loadClasses();
+      const count = await deleteLearnersBulk(selectedClass, targetList);
+      const removedIds = new Set(targetList.map((l) => l.id));
+      setLearners((prev) => prev.filter((l) => !removedIds.has(l.id)));
+      setSelectedLearnerIds((prev) => {
+        const next = new Set(prev);
+        removedIds.forEach((id) => next.delete(id));
+        return next;
+      });
+      setDeleteConflictModal(null);
+      showMessage(
+        count === 1 ? "Learner removed from class." : `Removed ${count} learners from class.`
+      );
+      await loadClasses();
+      onDataSynced?.();
     } catch (err) {
       console.error(err);
-      showMessage("Failed to remove learner.", "error");
+      showMessage("Failed to remove learner(s).", "error");
+    } finally {
+      setIsDeletingLearners(false);
     }
+  };
+
+  const executeProtectedLearnerDelete = async (targetList: Learner[]) => {
+    if (!selectedClass || targetList.length === 0) return;
+    setIsCheckingDelete(true);
+    try {
+      const { blocked, deletable } = await checkLearnersEcrRecords(selectedClass, targetList);
+      if (blocked.length > 0) {
+        setDeleteConflictModal({ blocked, deletable });
+        return;
+      }
+
+      const confirmMsg =
+        deletable.length === 1 && deletable[0]
+          ? `Remove ${deletable[0].full_name} (LRN: ${deletable[0].lrn}) from this class?`
+          : `Remove ${deletable.length} selected learner(s) from Grade ${selectedClass.grade_level} - ${selectedClass.section_name}?`;
+
+      if (!window.confirm(confirmMsg)) {
+        return;
+      }
+
+      await performConfirmedLearnerDeletion(deletable);
+    } catch (err) {
+      console.error(err);
+      showMessage("Failed to verify learner ECR records before deletion.", "error");
+    } finally {
+      setIsCheckingDelete(false);
+    }
+  };
+
+  const handleDeleteLearner = async (learner: Learner) => {
+    await executeProtectedLearnerDelete([learner]);
+  };
+
+  const handleBulkDeleteLearners = async () => {
+    await executeProtectedLearnerDelete(selectedLearners);
   };
 
   const handleConnectSubjectSubmit = async (e: React.FormEvent) => {
@@ -660,14 +807,20 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
 
           {innerTab === "learners" && canManageSelectedClass && (
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setIsBulkOpen(true)}
-                className="px-3 py-2 rounded-xl border border-sand-300 bg-white hover:bg-sand-50 text-cyprus-900 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5 text-crimson-600" />
-                <span>Bulk Import / Paste</span>
-              </button>
+              {canUploadSF1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkError(null);
+                    setBulkDetectedNotice(null);
+                    setIsBulkOpen(true);
+                  }}
+                  className="px-3 py-2 rounded-xl border border-sand-300 bg-white hover:bg-sand-50 text-cyprus-900 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 text-crimson-600" />
+                  <span>Bulk Import / Paste</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleSyncRosterAcrossTerms}
@@ -783,10 +936,73 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <>
+                {canManageSelectedClass && (
+                  <div className="px-4 py-2.5 bg-[#FAF8F5] border-b border-sand-200 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-3 text-xs text-cyprus-900">
+                      <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={allLearnersSelected}
+                          onChange={toggleSelectAllLearners}
+                          className="rounded border-sand-300 text-crimson-600"
+                        />
+                        <span>
+                          {allLearnersSelected
+                            ? `Deselect All (${learners.length})`
+                            : `Select All (${learners.length})`}
+                        </span>
+                      </label>
+                      {selectedLearnerIds.size > 0 && (
+                        <span className="text-[11px] font-semibold text-sand-700">
+                          {selectedLearnerIds.size} selected
+                        </span>
+                      )}
+                    </div>
+                    {selectedLearnerIds.size > 0 && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedLearnerIds(new Set())}
+                          disabled={isCheckingDelete || isDeletingLearners}
+                          className="px-2.5 py-1.5 rounded-lg border border-sand-300 bg-white hover:bg-sand-100 text-[11px] font-semibold text-sand-800 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleBulkDeleteLearners}
+                          disabled={isCheckingDelete || isDeletingLearners}
+                          className="px-3 py-1.5 rounded-lg bg-crimson-600 hover:bg-crimson-700 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>
+                            {isCheckingDelete
+                              ? "Checking Subject ECRs..."
+                              : isDeletingLearners
+                                ? "Deleting..."
+                                : `Delete Selected (${selectedLearnerIds.size})`}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+                <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-sand-100 border-b border-sand-200 text-[11px] font-bold text-cyprus-900 uppercase tracking-wider">
+                      {canManageSelectedClass && (
+                        <th className="py-2.5 px-3 w-9 text-center">
+                          <input
+                            type="checkbox"
+                            checked={allLearnersSelected}
+                            onChange={toggleSelectAllLearners}
+                            aria-label="Select all learners"
+                            className="rounded border-sand-300 text-crimson-600 cursor-pointer"
+                          />
+                        </th>
+                      )}
                       <th className="py-2.5 px-3 w-10">#</th>
                       <th className="py-2.5 px-3">Learner Name &amp; Modality</th>
                       <th className="py-2.5 px-3">LRN</th>
@@ -805,12 +1021,28 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
                     ].map((group) => (
                       <React.Fragment key={group.label}>
                         <tr className="bg-sand-50 font-bold text-[11px] text-cyprus-900">
-                          <td colSpan={canManageSelectedClass ? 9 : 8} className="py-1.5 px-3">
+                          <td colSpan={canManageSelectedClass ? 10 : 8} className="py-1.5 px-3">
                             {group.label} ({group.rows.length})
                           </td>
                         </tr>
                         {group.rows.map((l, idx) => (
-                          <tr key={l.id} className="hover:bg-sand-50/70">
+                          <tr
+                            key={l.id}
+                            className={`hover:bg-sand-50/70 ${
+                              selectedLearnerIds.has(l.id) ? "bg-crimson-50/40" : ""
+                            }`}
+                          >
+                            {canManageSelectedClass && (
+                              <td className="py-2 px-3 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedLearnerIds.has(l.id)}
+                                  onChange={() => toggleSelectLearner(l.id)}
+                                  aria-label={`Select ${l.full_name}`}
+                                  className="rounded border-sand-300 text-crimson-600 cursor-pointer"
+                                />
+                              </td>
+                            )}
                             <td className="py-2 px-3 font-mono text-sand-600">{idx + 1}</td>
                             <td className="py-2 px-3">
                               <div className="font-semibold text-cyprus-900">{l.full_name}</div>
@@ -891,7 +1123,8 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
                     ))}
                   </tbody>
                 </table>
-              </div>
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -1045,7 +1278,7 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
                   </thead>
                   <tbody className="divide-y divide-sand-200">
                     {sectionSubjects.map((ss) => {
-                      const isMySubject = ss.teacher_id === currentUser.id || isPrivileged;
+                      const isMySubject = ss.teacher_id === currentUser.id;
                       return (
                         <tr key={ss.id} className="hover:bg-sand-50/70">
                           <td className="py-2.5 px-3">
@@ -1135,10 +1368,10 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
               <div>
                 <h3 className="text-base font-bold text-cyprus-900 font-display flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-crimson-600" />
-                  <span>AI-Assisted DepEd SF1 &amp; Roster Upload — Grade {selectedClass.grade_level} - {selectedClass.section_name}</span>
+                  <span>DepEd SF1 Bulk Enrollment — Grade {selectedClass.grade_level} - {selectedClass.section_name}</span>
                 </h3>
                 <p className="text-xs text-sand-600">
-                  Supports official DepEd LIS School Form 1 (.xlsx, .xls, .csv) with all 19 fields, or quick-pasted learner rows.
+                  Only DepEd School Form 1 (SF1) files (.xls, .xlsx, .csv) are accepted here. Extracts all 19 learner fields for this class.
                 </p>
               </div>
               <button
@@ -1146,6 +1379,9 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
                 onClick={() => {
                   setIsBulkOpen(false);
                   setSf1Preview(null);
+                  setBulkFileName("");
+                  setBulkError(null);
+                  setBulkDetectedNotice(null);
                 }}
                 className="p-1.5 rounded-lg text-sand-500 hover:text-cyprus-900 cursor-pointer"
                 aria-label="Close bulk import modal"
@@ -1155,10 +1391,30 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
             </div>
 
             <form onSubmit={handleBulkPasteSubmit} className="space-y-4">
+              {bulkError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-crimson-50 border border-crimson-200 text-crimson-900 text-xs flex items-center gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-crimson-600" />
+                  <span>{bulkError}</span>
+                </div>
+              )}
+
+              {bulkDetectedNotice && (
+                <div
+                  role="status"
+                  className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2"
+                >
+                  <Sparkles className="w-4 h-4 shrink-0 text-amber-600 mt-0.5" />
+                  <span>{bulkDetectedNotice}</span>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label htmlFor="bulk-learners-file" className="block text-xs font-semibold text-cyprus-900 mb-1.5">
-                    Upload DepEd SF1 Excel / CSV File
+                    Upload DepEd SF1 File Only (.xls, .xlsx, .csv)
                   </label>
                   <input
                     id="bulk-learners-file"
@@ -1168,9 +1424,14 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
                     disabled={isParsingBulk || isImportingBulk}
                     className="block w-full text-xs text-sand-700 file:mr-3 file:py-2 file:px-3.5 file:rounded-xl file:border file:border-sand-300 file:text-xs file:font-semibold file:bg-sand-50 hover:file:bg-sand-100 cursor-pointer"
                   />
+                  {bulkFileName && (
+                    <div className="mt-1.5 text-[11px] font-medium text-cyprus-900">
+                      {isParsingBulk ? `Analyzing ${bulkFileName}...` : `Selected: ${bulkFileName}`}
+                    </div>
+                  )}
                   <div className="mt-2 flex items-center gap-1.5 text-[11px] text-emerald-700">
                     <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                    <span>CWE-1236 Formula Injection Defense &amp; SF1 Header Detection active</span>
+                    <span>SF1-Only Enrollment Guard &amp; CWE-1236 Sanitization active</span>
                   </div>
                 </div>
 
@@ -1201,11 +1462,27 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
                         {sf1Preview.learners.filter((l) => l.gender === "Male").length} Male,{" "}
                         {sf1Preview.learners.filter((l) => l.gender === "Female").length} Female)
                         {sf1Preview.metadata.gradeLevel || sf1Preview.metadata.sectionName
-                          ? ` • File Header: ${sf1Preview.metadata.gradeLevel || ""} ${sf1Preview.metadata.sectionName || ""}`
+                          ? ` • File: ${sf1Preview.metadata.gradeLevel || ""} ${sf1Preview.metadata.sectionName || ""}`
                           : ""}
+                        {sf1Preview.metadata.schoolYear ? ` • SY ${sf1Preview.metadata.schoolYear}` : ""}
+                        {sf1Preview.metadata.adviserName ? ` • Adviser: ${sf1Preview.metadata.adviserName}` : ""}
                       </span>
                     </div>
                   </div>
+
+                  {isPrivileged && sf1Preview.metadata.adviserName && (
+                    <label className="flex items-center gap-2 text-xs text-cyprus-900 cursor-pointer px-1">
+                      <input
+                        type="checkbox"
+                        checked={autoAssignSf1Adviser}
+                        onChange={(e) => setAutoAssignSf1Adviser(e.target.checked)}
+                        className="rounded border-sand-300 text-[#0F3D2E]"
+                      />
+                      <span>
+                        Auto-assign matched SF1 adviser (<strong>{sf1Preview.metadata.adviserName}</strong>) to Grade {selectedClass.grade_level} - {selectedClass.section_name}
+                      </span>
+                    </label>
+                  )}
 
                   {sf1Preview.metadata.sectionName &&
                     !selectedClass.section_name.toLowerCase().includes(sf1Preview.metadata.sectionName.toLowerCase()) && (
@@ -1218,35 +1495,55 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
                     )}
 
                   <div className="border border-sand-200 rounded-xl overflow-x-auto max-h-64">
-                    <table className="w-full text-left border-collapse text-[11px]">
+                    <table className="w-full text-left border-collapse text-[11px] whitespace-nowrap">
                       <thead className="bg-sand-100 sticky top-0 border-b border-sand-200 font-bold text-cyprus-900">
                         <tr>
+                          <th className="py-2 px-2.5">#</th>
                           <th className="py-2 px-2.5">LRN</th>
                           <th className="py-2 px-2.5">Learner Name</th>
                           <th className="py-2 px-2.5">Sex</th>
                           <th className="py-2 px-2.5">Birthdate</th>
                           <th className="py-2 px-2.5">Age</th>
-                          <th className="py-2 px-2.5">Address</th>
-                          <th className="py-2 px-2.5">Parents / Guardian</th>
-                          <th className="py-2 px-2.5">Modality &amp; Status</th>
+                          <th className="py-2 px-2.5">Mother Tongue</th>
+                          <th className="py-2 px-2.5">IP</th>
+                          <th className="py-2 px-2.5">Religion</th>
+                          <th className="py-2 px-2.5">Street / Purok</th>
+                          <th className="py-2 px-2.5">Barangay</th>
+                          <th className="py-2 px-2.5">Municipality</th>
+                          <th className="py-2 px-2.5">Province</th>
+                          <th className="py-2 px-2.5">Father&apos;s Name</th>
+                          <th className="py-2 px-2.5">Mother&apos;s Maiden Name</th>
+                          <th className="py-2 px-2.5">Guardian</th>
+                          <th className="py-2 px-2.5">Relationship</th>
+                          <th className="py-2 px-2.5">Contact #</th>
+                          <th className="py-2 px-2.5">Modality</th>
+                          <th className="py-2 px-2.5">SF1 Remarks &amp; Status</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-sand-200">
                         {sf1Preview.learners.map((item, i) => (
                           <tr key={`${item.lrn}-${i}`} className="hover:bg-sand-50">
+                            <td className="py-1.5 px-2.5 font-mono text-sand-600">{i + 1}</td>
                             <td className="py-1.5 px-2.5 font-mono">{item.lrn}</td>
                             <td className="py-1.5 px-2.5 font-semibold text-cyprus-900">{item.full_name}</td>
                             <td className="py-1.5 px-2.5">{item.gender === "Male" ? "M" : "F"}</td>
                             <td className="py-1.5 px-2.5 font-mono">{item.birthdate || "—"}</td>
                             <td className="py-1.5 px-2.5 font-mono">{item.age_june ?? "—"}</td>
+                            <td className="py-1.5 px-2.5">{item.mother_tongue || "—"}</td>
+                            <td className="py-1.5 px-2.5">{item.ip_ethnic_group || "—"}</td>
+                            <td className="py-1.5 px-2.5">{item.religion || "—"}</td>
+                            <td className="py-1.5 px-2.5">{item.address_street || "—"}</td>
+                            <td className="py-1.5 px-2.5">{item.address_barangay || "—"}</td>
+                            <td className="py-1.5 px-2.5">{item.address_municipality || "—"}</td>
+                            <td className="py-1.5 px-2.5">{item.address_province || "—"}</td>
+                            <td className="py-1.5 px-2.5">{item.father_name || "—"}</td>
+                            <td className="py-1.5 px-2.5">{item.mother_maiden_name || "—"}</td>
+                            <td className="py-1.5 px-2.5">{item.guardian_name || "—"}</td>
+                            <td className="py-1.5 px-2.5">{item.guardian_relationship || "—"}</td>
+                            <td className="py-1.5 px-2.5 font-mono">{item.parent_guardian_contact || "—"}</td>
+                            <td className="py-1.5 px-2.5">{item.learning_modality || "Face to Face"}</td>
                             <td className="py-1.5 px-2.5">
-                              {[item.address_barangay, item.address_municipality].filter(Boolean).join(", ") || "—"}
-                            </td>
-                            <td className="py-1.5 px-2.5 max-w-[180px] truncate">
-                              {item.father_name || item.mother_maiden_name || item.guardian_name || "—"}
-                            </td>
-                            <td className="py-1.5 px-2.5">
-                              <span>{item.learning_modality || "Face to Face"}</span>
+                              <span>{item.enrollment_status}</span>
                               {item.sf1_remarks && (
                                 <span className="ml-1 text-[10px] font-bold text-amber-700">
                                   ({item.sf1_remarks})
@@ -1267,6 +1564,9 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
                   onClick={() => {
                     setIsBulkOpen(false);
                     setSf1Preview(null);
+                    setBulkFileName("");
+                    setBulkError(null);
+                    setBulkDetectedNotice(null);
                   }}
                   className="px-4 py-2 rounded-xl border border-sand-300 text-xs font-semibold text-sand-800 hover:bg-sand-100 cursor-pointer"
                 >
@@ -1592,6 +1892,113 @@ export const ClassManagementPanel: React.FC<ClassManagementPanelProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Cannot Delete Learner(s): Subject ECR Grade / Record Conflict Pop-up */}
+      {deleteConflictModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="delete-conflict-title"
+        >
+          <div className="bg-white border border-sand-200 rounded-3xl w-full max-w-2xl p-6 shadow-2xl space-y-4 my-6">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-sand-200">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-crimson-100 text-crimson-700 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 id="delete-conflict-title" className="text-base font-bold text-cyprus-900">
+                    Cannot Delete Learner — Subject E-Class Record Found
+                  </h3>
+                  <p className="text-xs text-sand-700">
+                    Students with existing records or grades in a Subject E-Class Record cannot be deleted.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteConflictModal(null)}
+                aria-label="Close alert"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-sand-500 hover:bg-sand-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="max-h-72 overflow-y-auto space-y-2.5 pr-1">
+              {deleteConflictModal.blocked.map(({ learner, conflicts }) => (
+                <div
+                  key={learner.id}
+                  className="p-3.5 rounded-2xl bg-crimson-50/70 border border-crimson-200 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-cyprus-950">
+                      {learner.full_name}
+                    </div>
+                    <span className="text-[11px] font-mono text-crimson-900 bg-white px-2 py-0.5 rounded-md border border-crimson-200">
+                      LRN: {learner.lrn}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-crimson-900 font-medium">
+                    Blocked by Subject E-Class Record(s):
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {conflicts.map((c) => (
+                      <div
+                        key={c.classRecordId}
+                        className="px-2.5 py-1.5 rounded-xl bg-white border border-crimson-200 text-[11px] text-cyprus-900 shadow-2xs"
+                      >
+                        <div className="font-bold text-crimson-900">
+                          {c.subjectName}
+                          {c.subjectCode ? ` (${c.subjectCode})` : ""} • Term {c.termNumber}
+                        </div>
+                        <div className="text-[10px] text-sand-700">
+                          {c.hasScores
+                            ? `Transmuted Grade: ${c.transmutedGrade} (Scores recorded)`
+                            : "Has record in Subject ECR"}
+                          {c.teacherName ? ` • Teacher: ${c.teacherName}` : ""}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {deleteConflictModal.deletable.length > 0 && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950">
+                <strong>{deleteConflictModal.deletable.length}</strong> other selected learner(s) have no Subject E-Class Record entries and can still be safely removed.
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-3 border-t border-sand-200">
+              <button
+                type="button"
+                onClick={() => setDeleteConflictModal(null)}
+                disabled={isDeletingLearners}
+                className="px-4 py-2 rounded-xl border border-sand-300 text-xs font-semibold text-sand-800 hover:bg-sand-100 cursor-pointer"
+              >
+                Close
+              </button>
+              {deleteConflictModal.deletable.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => performConfirmedLearnerDeletion(deleteConflictModal.deletable)}
+                  disabled={isDeletingLearners}
+                  className="px-4 py-2 rounded-xl bg-crimson-600 hover:bg-crimson-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>
+                    {isDeletingLearners
+                      ? "Deleting..."
+                      : `Delete Only Safe Learners (${deleteConflictModal.deletable.length})`}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}

@@ -447,7 +447,7 @@ export async function fetchTimetableData(termId?: string): Promise<TimetableData
       if (p.is_teaching === true) return true;
       if (p.is_teaching === false) return false;
       // is_teaching is null/undefined — fall back by role (exclude School Head)
-      return p.role === "Teacher" || p.role === "Super Admin";
+      return p.role === "Teacher" || p.role === "Adviser" || p.role === "Super Admin";
     });
 
     const roomsList = (roomsRes.data as Room[]) || [];

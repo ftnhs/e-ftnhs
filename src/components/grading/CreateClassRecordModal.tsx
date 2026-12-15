@@ -1,15 +1,21 @@
-import React, { useState } from"react";
-import type { Subject, Section, CurriculumType, ClassRecord } from"../../types";
+import React, { useState, useMemo } from"react";
+import type { AcademicTerm, Subject, Section, CurriculumType, ClassRecord } from"../../types";
+import type { AssignedClassSubjectItem } from "../../services/classManagementService";
 import { createClassRecord } from"../../services/classRecordService";
+import { getDepEdStandardExamHps } from "../../services/transmutationEngine";
 import { BookOpen, X, AlertTriangle, Sparkles } from"lucide-react";
 
 interface CreateClassRecordModalProps {
   isOpen: boolean;
   onClose: () => void;
   termId: string;
+  syTerms?: AcademicTerm[];
   teacherId: string;
   subjects: Subject[];
   sections: Section[];
+  allSySections?: Section[];
+  assignedLoads?: AssignedClassSubjectItem[];
+  isPrivileged?: boolean;
   initialSubjectId?: string;
   initialSectionId?: string;
   initialCurriculumType?: CurriculumType;
@@ -21,9 +27,13 @@ export const CreateClassRecordModal: React.FC<CreateClassRecordModalProps> = ({
   isOpen,
   onClose,
   termId,
+  syTerms = [],
   teacherId,
   subjects,
   sections,
+  allSySections = [],
+  assignedLoads = [],
+  isPrivileged = false,
   initialSubjectId,
   initialSectionId,
   initialCurriculumType,
@@ -34,26 +44,92 @@ export const CreateClassRecordModal: React.FC<CreateClassRecordModalProps> = ({
   const [sectionId, setSectionId] = useState<string>(initialSectionId || sections[0]?.id || "");
   const [curriculumType, setCurriculumType] = useState<CurriculumType>(initialCurriculumType || "MATATAG JHS");
   const [termNumber, setTermNumber] = useState<1 | 2 | 3>(initialTermNumber || 1);
+  const [wwCount, setWwCount] = useState<number>(5);
+  const [ptCount, setPtCount] = useState<number>(3);
+  const [hpsPreset, setHpsPreset] = useState<"blank" | "deped_exam">("blank");
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const effectiveTermObj = useMemo(
+    () => syTerms.find((t) => t.term_number === termNumber) || null,
+    [syTerms, termNumber]
+  );
+
+  const termScopedSections = useMemo(() => {
+    const pool =
+      effectiveTermObj && allSySections.length > 0
+        ? allSySections.filter((s) => s.term_id === effectiveTermObj.id)
+        : sections;
+    const baseSections = pool.length > 0 ? pool : sections;
+
+    if (!isPrivileged && assignedLoads.length > 0) {
+      const handledSectionKeys = new Set(
+        assignedLoads.map((l) => `${l.section.grade_level}_${l.section.section_name.toLowerCase()}`)
+      );
+      const filtered = baseSections.filter((s) =>
+        handledSectionKeys.has(`${s.grade_level}_${s.section_name.toLowerCase()}`)
+      );
+      if (filtered.length > 0) return filtered;
+    }
+    return baseSections;
+  }, [effectiveTermObj, allSySections, sections, isPrivileged, assignedLoads]);
+
+  const termScopedSubjects = useMemo(() => {
+    if (!isPrivileged && assignedLoads.length > 0) {
+      const selectedSecObj = termScopedSections.find((s) => s.id === sectionId);
+      const matchingLoads = selectedSecObj
+        ? assignedLoads.filter(
+            (l) =>
+              l.section.grade_level === selectedSecObj.grade_level &&
+              l.section.section_name.toLowerCase() === selectedSecObj.section_name.toLowerCase()
+          )
+        : assignedLoads;
+      const handledSubjectIds = new Set(
+        (matchingLoads.length > 0 ? matchingLoads : assignedLoads).map((l) => l.subject.id)
+      );
+      const filtered = subjects.filter((s) => handledSubjectIds.has(s.id));
+      if (filtered.length > 0) return filtered;
+    }
+    return subjects;
+  }, [isPrivileged, assignedLoads, termScopedSections, sectionId, subjects]);
 
   React.useEffect(() => {
     if (isOpen) {
       if (initialSubjectId) setSubjectId(initialSubjectId);
-      else if (subjects.length > 0 && subjects[0] && !subjectId) setSubjectId(subjects[0].id);
+      else if (termScopedSubjects.length > 0 && termScopedSubjects[0] && !subjectId) {
+        setSubjectId(termScopedSubjects[0].id);
+      }
 
       if (initialSectionId) setSectionId(initialSectionId);
-      else if (sections.length > 0 && sections[0] && !sectionId) setSectionId(sections[0].id);
+      else if (termScopedSections.length > 0 && termScopedSections[0] && !sectionId) {
+        setSectionId(termScopedSections[0].id);
+      }
 
       if (initialCurriculumType) setCurriculumType(initialCurriculumType);
       if (initialTermNumber) setTermNumber(initialTermNumber);
       setErrorMessage(null);
     }
-  }, [isOpen, subjects, sections, subjectId, sectionId, initialSubjectId, initialSectionId, initialCurriculumType, initialTermNumber]);
+  }, [
+    isOpen,
+    termScopedSubjects,
+    termScopedSections,
+    subjectId,
+    sectionId,
+    initialSubjectId,
+    initialSectionId,
+    initialCurriculumType,
+    initialTermNumber,
+  ]);
 
   React.useEffect(() => {
-    const sec = sections.find((s) => s.id === sectionId);
-    const sub = subjects.find((s) => s.id === subjectId);
+    const sec = termScopedSections.find((s) => s.id === sectionId) || termScopedSections[0];
+    if (sec && sec.id !== sectionId) {
+      setSectionId(sec.id);
+    }
+    const sub = termScopedSubjects.find((s) => s.id === subjectId) || termScopedSubjects[0];
+    if (sub && sub.id !== subjectId) {
+      setSubjectId(sub.id);
+    }
     if (!sec) return;
     if (sec.grade_level <= 10) {
       if (sub && /mapeh|tle|epp|music|arts|pe|health/i.test(`${sub.subject_name} ${sub.subject_code}`)) {
@@ -84,7 +160,7 @@ export const CreateClassRecordModal: React.FC<CreateClassRecordModalProps> = ({
         setCurriculumType("Old SHS Core");
       }
     }
-  }, [sectionId, subjectId, sections, subjects]);
+  }, [sectionId, subjectId, termScopedSections, termScopedSubjects]);
 
   if (!isOpen) return null;
 
@@ -111,14 +187,27 @@ export const CreateClassRecordModal: React.FC<CreateClassRecordModalProps> = ({
     setErrorMessage(null);
 
     try {
+      const targetTermId = effectiveTermObj?.id || termId;
+      const selectedSectionObj = termScopedSections.find((s) => s.id === sectionId);
+      const stdEx = getDepEdStandardExamHps(selectedSectionObj?.grade_level, curriculumType);
+      const wwMaxScores = new Array(wwCount).fill(0);
+      const ptMaxScores = new Array(ptCount).fill(0);
+      const exMaxScores =
+        hpsPreset === "deped_exam"
+          ? [stdEx.st1Max, stdEx.st2Max, stdEx.teMax]
+          : [0, 0, 0];
+
       const result = await createClassRecord({
-        term_id: termId,
+        term_id: targetTermId,
         teacher_id: teacherId,
         subject_id: subjectId,
         section_id: sectionId,
         curriculum_type: curriculumType,
         subject_category: deriveSubjectCategory(curriculumType),
         term_number: termNumber,
+        ww_max_scores: wwMaxScores,
+        pt_max_scores: ptMaxScores,
+        ex_max_scores: exMaxScores,
       });
 
       if (!result.success || !result.data) {
@@ -185,7 +274,7 @@ export const CreateClassRecordModal: React.FC<CreateClassRecordModalProps> = ({
                 onChange={(e) => setSubjectId(e.target.value)}
                 className="w-full px-3 py-2.5 rounded-xl border border-sand-300 bg-white text-cyprus-900 text-xs focus:outline-hidden focus:ring-2 focus:ring-cyprus-700"
               >
-                {subjects.map((s) => (
+                {termScopedSubjects.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.subject_name} ({s.subject_code})
                   </option>
@@ -203,7 +292,7 @@ export const CreateClassRecordModal: React.FC<CreateClassRecordModalProps> = ({
                 onChange={(e) => setSectionId(e.target.value)}
                 className="w-full px-3 py-2.5 rounded-xl border border-sand-300 bg-white text-cyprus-900 text-xs focus:outline-hidden focus:ring-2 focus:ring-cyprus-700"
               >
-                {sections.map((sec) => (
+                {termScopedSections.map((sec) => (
                   <option key={sec.id} value={sec.id}>
                     Grade {sec.grade_level} - {sec.section_name}
                   </option>
@@ -260,6 +349,56 @@ export const CreateClassRecordModal: React.FC<CreateClassRecordModalProps> = ({
               <option value={1}>Term 1 (First 12 Weeks)</option>
               <option value={2}>Term 2 (Second 12 Weeks)</option>
               <option value={3}>Term 3 (Final 12 Weeks)</option>
+            </select>
+          </div>
+
+          {/* DepEd Task Counts & Default HPS */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="ecr-ww-count" className="block text-xs font-semibold text-cyprus-900 mb-1">
+                Written Works (3–5 per term)
+              </label>
+              <select
+                id="ecr-ww-count"
+                value={wwCount}
+                onChange={(e) => setWwCount(parseInt(e.target.value, 10))}
+                className="w-full px-3 py-2 rounded-xl border border-sand-300 bg-white text-cyprus-900 text-xs focus:outline-hidden focus:ring-2 focus:ring-cyprus-700"
+              >
+                <option value={3}>3 Written Works</option>
+                <option value={4}>4 Written Works</option>
+                <option value={5}>5 Written Works (Standard)</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="ecr-pt-count" className="block text-xs font-semibold text-cyprus-900 mb-1">
+                Performance Tasks (2–3 per term)
+              </label>
+              <select
+                id="ecr-pt-count"
+                value={ptCount}
+                onChange={(e) => setPtCount(parseInt(e.target.value, 10))}
+                className="w-full px-3 py-2 rounded-xl border border-sand-300 bg-white text-cyprus-900 text-xs focus:outline-hidden focus:ring-2 focus:ring-cyprus-700"
+              >
+                <option value={2}>2 Performance Tasks</option>
+                <option value={3}>3 Performance Tasks (Standard)</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="ecr-hps-preset" className="block text-xs font-semibold text-cyprus-900 mb-1">
+              Default Highest Possible Score (Editable Anytime)
+            </label>
+            <select
+              id="ecr-hps-preset"
+              value={hpsPreset}
+              onChange={(e) => setHpsPreset(e.target.value as "blank" | "deped_exam")}
+              className="w-full px-3 py-2 rounded-xl border border-sand-300 bg-white text-cyprus-900 text-xs focus:outline-hidden focus:ring-2 focus:ring-cyprus-700"
+            >
+              <option value="blank">Blank / 0 (Default when no scores yet)</option>
+              <option value="deped_exam">
+                DepEd Standard Exam Items (JHS: 25/25/50 • SHS: 30/30/60)
+              </option>
             </select>
           </div>
 

@@ -143,7 +143,7 @@ export const AdminSettingsView: React.FC = () => {
   };
 
   const isTeachingProfile = (p: Profile) =>
-    p.is_teaching ?? (p.role === "Teacher" || p.role === "Super Admin");
+    p.is_teaching ?? (p.role === "Teacher" || p.role === "Adviser" || p.role === "Super Admin");
 
   const pendingList = useMemo(() => profiles.filter((p) => p.status === "Pending"), [profiles]);
   const teachingStaff = useMemo(
@@ -179,6 +179,8 @@ export const AdminSettingsView: React.FC = () => {
         return "bg-[#0F3D2E] text-[#FFFFFF]";
       case "School Head":
         return "bg-[#E6EFEA] text-[#0F3D2E] border border-[#B8CEC5]";
+      case "Adviser":
+        return "bg-[#FEF6E6] text-[#8A5A00] border border-[#E9CFA0]";
       case "Non-Teaching":
         return "bg-[#FAF8F5] text-[#5C6660] border border-[#E3DDD1]";
       default:
@@ -335,6 +337,7 @@ export const AdminSettingsView: React.FC = () => {
                 className="py-1.5 px-2.5 rounded-lg border border-[#E3DDD1] bg-[#FFFFFF] text-xs font-medium text-[#1C2420]"
               >
                 <option value="ALL">All Roles</option>
+                <option value="Adviser">Adviser</option>
                 <option value="Teacher">Teacher</option>
                 <option value="Non-Teaching">Non-Teaching</option>
                 <option value="School Head">School Head</option>
@@ -524,6 +527,7 @@ export const AdminSettingsView: React.FC = () => {
                           className="py-1.5 px-2.5 rounded-lg border border-[#E3DDD1] bg-[#FFFFFF] text-xs font-medium text-[#1C2420]"
                         >
                           <option value="Teacher">Teacher</option>
+                          <option value="Adviser">Adviser</option>
                           <option value="Non-Teaching">Non-Teaching</option>
                           <option value="School Head">School Head</option>
                           {isAdmin && <option value="Super Admin">Super Admin</option>}

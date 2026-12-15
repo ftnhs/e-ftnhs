@@ -17,6 +17,7 @@ interface AuthContextType {
   isApproved: boolean;
   isAdmin: boolean;
   isSchoolHead: boolean;
+  isAdviser: boolean;
   isNonTeaching: boolean;
   isTeaching: boolean;
   login: (identifier: string, password: string) => Promise<void>;
@@ -144,8 +145,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isApproved = profile?.status === "Approved";
   const isAdmin = profile?.role === "Super Admin";
   const isSchoolHead = profile?.role === "School Head";
+  const isAdviser = profile?.role === "Adviser" || isAdmin;
   const isNonTeaching = profile?.role === "Non-Teaching";
-  const isTeaching = profile?.role === "Teacher" || profile?.is_teaching === true || isAdmin;
+  const isTeaching =
+    profile?.role === "Teacher" ||
+    profile?.role === "Adviser" ||
+    profile?.is_teaching === true ||
+    isAdmin;
 
   return (
     <AuthContext.Provider
@@ -158,6 +164,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isApproved,
         isAdmin,
         isSchoolHead,
+        isAdviser,
         isNonTeaching,
         isTeaching,
         login: handleLogin,
