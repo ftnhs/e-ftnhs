@@ -34,7 +34,7 @@ export const MODULE_PATHS: Record<ModuleId, string> = {
   M5: "/school-memos",
   M6: "/organizations",
   M7: "/classes-ecr-sf9",
-  M8: "/rpms-cot",
+  M8: "/pmes-cot",
   M9: "/leave-relief",
   M10: "/calendar-sf2",
   M11: "/school-portals",
@@ -53,7 +53,7 @@ export const NAV_GROUPS: NavGroupDef[] = [
   {
     title: "Personnel",
     modules: [
-      { id: "M8", name: "RPMS & COT", path: MODULE_PATHS.M8, icon: <Award className="w-4 h-4" /> },
+      { id: "M8", name: "PMES & COT", path: MODULE_PATHS.M8, icon: <Award className="w-4 h-4" /> },
       { id: "M9", name: "Leave & Relief", path: MODULE_PATHS.M9, icon: <Send className="w-4 h-4" /> },
       { id: "M6", name: "Organizations", path: MODULE_PATHS.M6, icon: <Briefcase className="w-4 h-4" /> },
     ],
@@ -110,6 +110,9 @@ export function resolvePathname(pathname: string): ParsedAppRoute {
   if (normalized === "/my-profile") {
     return { pageView: "portal", moduleId: "M1" };
   }
+  if (normalized === "/rpms-cot") {
+    return { pageView: "portal", moduleId: "M8" };
+  }
   const matched = MODULES.find((m) => m.path === normalized);
   if (matched) {
     return { pageView: "portal", moduleId: matched.id };
@@ -163,7 +166,7 @@ export function getNavGroupsForRole(role?: string): NavGroupDef[] {
       {
         title: "Personnel",
         modules: [
-          { id: "M8", name: "RPMS & COT", path: MODULE_PATHS.M8, icon: <Award className="w-4 h-4" /> },
+          { id: "M8", name: "PMES & COT", path: MODULE_PATHS.M8, icon: <Award className="w-4 h-4" /> },
           { id: "M9", name: "Leave & Relief", path: MODULE_PATHS.M9, icon: <Send className="w-4 h-4" /> },
           { id: "M6", name: "Organizations", path: MODULE_PATHS.M6, icon: <Briefcase className="w-4 h-4" /> },
         ],

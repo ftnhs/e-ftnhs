@@ -1,12 +1,13 @@
 /**
  * rpmsCotService.ts
- * Supabase Data Layer for RPMS-PPST Portfolio & Classroom Observation Tool (COT)
+ * Supabase Data Layer for PMES (COI/NCOI) Portfolio & Classroom Observation Tool (COT)
  * School: Fermin Tayabas National High School (School ID: 302851)
  */
 
 import { supabase } from "../lib/supabase";
 import type {
   COTObservation,
+  PMESPortfolioItem,
   RPMSPortfolioItem,
 } from "../types";
 
@@ -132,5 +133,165 @@ export async function fetchRPMSPortfolio(
   } catch (err) {
     console.error("fetchRPMSPortfolio exception:", err);
     return [];
+  }
+}
+
+export const fetchPMESPortfolio = fetchRPMSPortfolio;
+
+export interface CreatePMESPortfolioPayload {
+  term_id: string;
+  teacher_id: string;
+  kra_number: 1 | 2 | 3 | 4 | 5;
+  objective_number: number;
+  objective_description: string;
+  mov_type: string;
+  linked_document_type?: string | null;
+  linked_document_id?: string | null;
+  document_url?: string | null;
+  document_name?: string | null;
+  status?: "Draft" | "Submitted" | "Verified";
+}
+
+export async function createPMESPortfolioItem(
+  payload: CreatePMESPortfolioPayload
+): Promise<{ success: boolean; data?: PMESPortfolioItem; error?: string }> {
+  try {
+    const { data, error } = await supabase
+      .from("rpms_portfolio_items")
+      .insert({
+        term_id: payload.term_id,
+        teacher_id: payload.teacher_id,
+        kra_number: payload.kra_number,
+        objective_number: payload.objective_number,
+        objective_description: payload.objective_description,
+        mov_type: payload.mov_type,
+        linked_document_type: payload.linked_document_type || null,
+        linked_document_id: payload.linked_document_id || null,
+        document_url: payload.document_url || null,
+        document_name: payload.document_name || null,
+        status: payload.status || "Submitted",
+      })
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      return { success: false, error: error?.message || "Failed to save PMES MOV." };
+    }
+    return { success: true, data: data as PMESPortfolioItem };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Error saving PMES MOV.",
+    };
+  }
+}
+
+const PMES_MOV_ALLOWED_MIME = new Set([
+  "application/pdf",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.ms-powerpoint",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "text/csv",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
+
+/**
+ * Validates MIME type and size limits (.pdf <= 25MB, .docx/.pptx <= 15MB, .csv/.xlsx <= 5MB, images <= 10MB)
+ * then uploads the supporting MOV document or picture into the Supabase `pmes-movs` bucket.
+ */
+export async function uploadPMESMovFile(
+  file: File,
+  teacherId: string
+): Promise<{ success: boolean; publicUrl?: string; fileName?: string; error?: string }> {
+  try {
+    const ext = file.name.split(".").pop()?.toLowerCase() || "";
+    const validExt = /^(pdf|doc|docx|xls|xlsx|ppt|pptx|csv|jpg|jpeg|png|webp)$/.test(ext);
+    if (!PMES_MOV_ALLOWED_MIME.has(file.type) && !validExt) {
+      return {
+        success: false,
+        error:
+          "Unsupported file format. Upload PDF, Word (.docx/.doc), Excel (.xlsx/.csv), PowerPoint (.pptx), or Pictures (.jpg, .png, .webp).",
+      };
+    }
+
+    const isImage = file.type.startsWith("image/") || /^(jpg|jpeg|png|webp)$/.test(ext);
+    const isPdf = file.type === "application/pdf" || ext === "pdf";
+    const isSheet = /^(csv|xls|xlsx)$/.test(ext);
+    const maxBytes = isPdf
+      ? 25 * 1024 * 1024
+      : isSheet
+        ? 5 * 1024 * 1024
+        : isImage
+          ? 10 * 1024 * 1024
+          : 15 * 1024 * 1024;
+    const maxLabel = isPdf ? "25MB" : isSheet ? "5MB" : isImage ? "10MB" : "15MB";
+
+    if (file.size > maxBytes) {
+      return {
+        success: false,
+        error: `"${file.name}" exceeds the ${maxLabel} limit for this file type.`,
+      };
+    }
+
+    const safeFileName = `${Date.now()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+    const storagePath = `${teacherId}/${safeFileName}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from("pmes-movs")
+      .upload(storagePath, file, {
+        cacheControl: "3600",
+        upsert: true,
+      });
+
+    if (uploadError) {
+      return { success: false, error: `Storage upload failed: ${uploadError.message}` };
+    }
+
+    const { data: urlData } = supabase.storage
+      .from("pmes-movs")
+      .getPublicUrl(storagePath);
+
+    return {
+      success: true,
+      publicUrl: urlData.publicUrl,
+      fileName: file.name,
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Error uploading supporting MOV file.",
+    };
+  }
+}
+
+export async function deletePMESPortfolioItem(
+  itemId: string,
+  documentUrl?: string | null
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { error } = await supabase
+      .from("rpms_portfolio_items")
+      .delete()
+      .eq("id", itemId);
+    if (error) return { success: false, error: error.message };
+
+    if (documentUrl && documentUrl.includes("/pmes-movs/")) {
+      const storagePath = decodeURIComponent(documentUrl.split("/pmes-movs/")[1] || "");
+      if (storagePath) {
+        await supabase.storage.from("pmes-movs").remove([storagePath]);
+      }
+    }
+
+    return { success: true };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Error removing PMES MOV.",
+    };
   }
 }

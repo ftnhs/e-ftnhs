@@ -34,8 +34,8 @@ const OrganizationsView = lazy(() =>
 const ClassesEcrSf9View = lazy(() =>
   import("./views/ClassesEcrSf9View").then((m) => ({ default: m.ClassesEcrSf9View }))
 );
-const RpmsCotView = lazy(() =>
-  import("./views/RpmsCotView").then((m) => ({ default: m.RpmsCotView }))
+const PmesCotView = lazy(() =>
+  import("./views/PmesCotView").then((m) => ({ default: m.PmesCotView }))
 );
 const LeaveReliefView = lazy(() =>
   import("./views/LeaveReliefView").then((m) => ({ default: m.LeaveReliefView }))
@@ -214,7 +214,7 @@ const AppContent: React.FC = () => {
           {activeModule === "M5" && <SchoolMemosView />}
           {activeModule === "M6" && <OrganizationsView />}
           {activeModule === "M7" && <ClassesEcrSf9View />}
-          {activeModule === "M8" && <RpmsCotView />}
+          {activeModule === "M8" && <PmesCotView />}
           {activeModule === "M9" && <LeaveReliefView />}
           {activeModule === "M10" && <CalendarSf2View />}
           {activeModule === "M11" && <SchoolPortalsView />}

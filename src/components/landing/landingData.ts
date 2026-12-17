@@ -76,8 +76,8 @@ export const ECOSYSTEM_PILLARS: EcosystemPillar[] = [
   {
     id: "personnel",
     title: "Faculty & Personnel",
-    modules: ["RPMS & COT", "Leave & Relief", "Organizations"],
-    summary: "COT cycles, leave routing, KRA portfolio indexing.",
+    modules: ["PMES & COT", "Leave & Relief", "Organizations"],
+    summary: "COT cycles, COI/NCOI & PPST tracking.",
   },
   {
     id: "administration",
@@ -103,8 +103,8 @@ export const ROLE_PERSPECTIVES: RolePerspective[] = [
         detail: "Approve Form 6 after relievers confirm coverage.",
       },
       {
-        module: "RPMS-PPST & COT",
-        detail: "Score COT rubrics and track KRA completion.",
+        module: "PMES-PPST & COT",
+        detail: "Score COT rubrics and track COI/NCOI completion.",
       },
       {
         module: "School Broadcasts",
@@ -236,7 +236,7 @@ export const CAMPUS_ADVISORIES: CampusAdvisory[] = [
       "Upload weekly DLLs before Monday 8:00 AM for School Head digital review and verification.",
     body: [
       "All subject teachers must upload their DLL/DLP in PDF or DOCX format to the Lesson Plans Hub before Monday 8:00 AM.",
-      "Approved submissions receive the official 'NOTED BY: School Head' stamp and may be linked as MOVs in RPMS-PPST portfolios.",
+      "Approved submissions receive the official 'NOTED BY: School Head' stamp and may be linked as MOVs in PMES-PPST portfolios.",
     ],
   },
   {
@@ -283,7 +283,7 @@ export const ACADEMIC_MILESTONES: AcademicMilestone[] = [
     id: "m4",
     term: "SY 2026–2027 • Term 3",
     dateRange: "February – May 2027",
-    title: "Final Term, RPMS Wrap-up & SF9 Promotion",
+    title: "Final Term, PMES Wrap-up & SF9 Promotion",
     status: "Upcoming",
   },
 ];

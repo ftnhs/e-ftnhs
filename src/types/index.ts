@@ -104,7 +104,7 @@ export type ModuleId =
   | "M5" // School Memos Broadcast Center
   | "M6" // Coordinatorships & Ancillary Document Vault
   | "M7" // Automated E-Class Record (DO 8 s. 2015)
-  | "M8" // RPMS Portfolio MOV Vault & COT Scheduler
+  | "M8" // PMES (COI/NCOI), COT & PPST Reference Hub
   | "M9" // Leave Application & Class Relief Matrix
   | "M10" // School Calendar & SF2 Daily Attendance
   | "M11"; // Connected FTNHS Portals (Online Exam & Smart Inventory)
@@ -770,6 +770,8 @@ export interface RPMSPortfolioItem {
   status: "Draft" | "Submitted" | "Verified";
   created_at?: string;
 }
+
+export type PMESPortfolioItem = RPMSPortfolioItem;
 
 // ============================================================================
 // PHASE 7: LEAVE APPLICATION & DYNAMIC CLASS RELIEF MATRIX TYPES
