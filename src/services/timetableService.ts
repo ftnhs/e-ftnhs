@@ -359,8 +359,9 @@ export function computeLoadScheduleCoverage(
   const targetMinutes = loadTarget > 0 ? loadTarget : catalogMinutes;
 
   let lackingMinutes = 0;
+  const coveredWithoutOwnLoad = !load.teacher_id && sectionSubjectPlottedMinutes > 0;
   if (targetMinutes > 0) {
-    if (slotCount === 0) {
+    if (slotCount === 0 && !coveredWithoutOwnLoad) {
       lackingMinutes = targetMinutes;
     } else if (sectionSubjectPlottedMinutes < targetMinutes) {
       lackingMinutes = Math.max(0, targetMinutes - sectionSubjectPlottedMinutes);
@@ -373,8 +374,8 @@ export function computeLoadScheduleCoverage(
     sectionSubjectPlottedMinutes,
     targetMinutes,
     lackingMinutes,
-    isUnassigned: slotCount === 0,
-    isIncomplete: slotCount === 0 || lackingMinutes > 0,
+    isUnassigned: slotCount === 0 && !coveredWithoutOwnLoad,
+    isIncomplete: (slotCount === 0 && !coveredWithoutOwnLoad) || lackingMinutes > 0,
   };
 }
 
@@ -420,7 +421,7 @@ export async function fetchTimetableData(termId?: string): Promise<TimetableData
     ] = await Promise.all([
       schoolReferenceService.fetchSchoolSettings(),
       supabase.from("subjects_catalog").select("*").order("grade_level, subject_code"),
-      schoolReferenceService.fetchTermSubjectIds(effectiveTermId),
+      schoolReferenceService.fetchTermSubjectConfigs(effectiveTermId),
       supabase.from("rooms_catalog").select("*").order("room_number"),
       supabase.from("sections").select("*, adviser:profiles(id, full_name, email), room:rooms_catalog(*)").eq("term_id", effectiveTermId).order("grade_level, section_name"),
       supabase.from("time_slots").select("*").order("sort_order"),
@@ -450,8 +451,31 @@ export async function fetchTimetableData(termId?: string): Promise<TimetableData
       return p.role === "Teacher" || p.role === "Adviser" || p.role === "Super Admin";
     });
 
+    const termMinutesBySubjectId = new Map<string, number>();
+    const termSubjectIdSet = new Set<string>();
+    for (const cfg of termSubjectMeta.configs) {
+      termSubjectIdSet.add(cfg.subject_id);
+      if (cfg.minutes_per_week != null && cfg.minutes_per_week > 0) {
+        termMinutesBySubjectId.set(cfg.subject_id, cfg.minutes_per_week);
+      }
+    }
+
+    const overlaySubjectTermMinutes = (sub?: Subject): Subject | undefined => {
+      if (!sub) return sub;
+      const override = termMinutesBySubjectId.get(sub.id);
+      if (override == null || override === sub.minutes_per_week) return sub;
+      return {
+        ...sub,
+        catalog_minutes_per_week: sub.minutes_per_week,
+        minutes_per_week: override,
+      };
+    };
+
     const roomsList = (roomsRes.data as Room[]) || [];
-    const entriesList = (entriesRes.data as ScheduleEntry[]) || [];
+    const entriesList = ((entriesRes.data as ScheduleEntry[]) || []).map((entry) => ({
+      ...entry,
+      subject: overlaySubjectTermMinutes(entry.subject),
+    }));
     const loadsList = ((loadsRes.data as TeacherSubjectLoad[]) || []).map((load) => {
       const entryRoomId =
         entriesList.find((e) => e.load_id === load.id && e.room_id)?.room_id || null;
@@ -461,13 +485,15 @@ export async function fetchTimetableData(termId?: string): Promise<TimetableData
         : load.section?.room;
       return {
         ...load,
+        subject: overlaySubjectTermMinutes(load.subject),
         room_id: load.room_id ?? entryRoomId ?? null,
         room: resolvedRoom,
       };
     });
 
-    const allCatalogSubjects = (subjectsRes.data as Subject[]) || [];
-    const termSubjectIdSet = new Set(termSubjectMeta.subjectIds);
+    const allCatalogSubjects = ((subjectsRes.data as Subject[]) || []).map(
+      (s) => overlaySubjectTermMinutes(s) as Subject
+    );
     const scopedSubjects =
       !termSubjectMeta.tableMissing && termSubjectIdSet.size > 0
         ? allCatalogSubjects.filter((s) => termSubjectIdSet.has(s.id))
@@ -681,7 +707,9 @@ export function computeTeacherLoadingSummaries(
         plotted_minutes_weekly: stats.plottedMinutes,
         plotted_slot_count: stats.slotCount,
         teaching_minutes_weekly:
-          stats.slotCount > 0 ? stats.plottedMinutes : load.teaching_minutes_weekly || 0,
+          stats.slotCount > 0
+            ? stats.plottedMinutes
+            : load.target_minutes_weekly || load.teaching_minutes_weekly || 0,
       };
     });
 
@@ -1323,7 +1351,7 @@ export async function swapScheduleEntries(
  */
 export async function createTeacherLoad(loadData: {
   term_id: string;
-  teacher_id: string;
+  teacher_id: string | null;
   subject_id: string;
   section_id: string;
   room_id?: string | null;
@@ -1338,7 +1366,7 @@ export async function createTeacherLoad(loadData: {
   try {
     const basePayload: Record<string, unknown> = {
       term_id: loadData.term_id,
-      teacher_id: loadData.teacher_id,
+      teacher_id: loadData.teacher_id || null,
       subject_id: loadData.subject_id,
       section_id: loadData.section_id,
       teaching_minutes_weekly: loadData.teaching_minutes_weekly,
@@ -1346,6 +1374,7 @@ export async function createTeacherLoad(loadData: {
       session_minutes: loadData.session_minutes ?? null,
       ancillary_minutes_weekly: loadData.ancillary_minutes_weekly || 0,
       ancillary_description: loadData.ancillary_description || null,
+      status: loadData.teacher_id ? "Assigned" : "Draft",
     };
 
     if (loadData.room_id) {
@@ -1414,7 +1443,7 @@ export async function createTeacherLoad(loadData: {
 export async function updateTeacherLoad(
   loadId: string,
   updates: {
-    teacher_id?: string;
+    teacher_id?: string | null;
     subject_id?: string;
     section_id?: string;
     room_id?: string | null;
@@ -1444,7 +1473,8 @@ export async function updateTeacherLoad(
     // Validate hard-constraint conflicts on all plotted schedule slots before applying changes
     if (linkedEntries.length > 0) {
       for (const entry of linkedEntries) {
-        const nextTeacherId = updates.teacher_id ?? entry.teacher_id;
+        const nextTeacherId =
+          updates.teacher_id !== undefined ? updates.teacher_id : entry.teacher_id;
         const nextSectionId = updates.section_id ?? entry.section_id;
         const nextRoomId =
           updates.room_id !== undefined ? updates.room_id : entry.room_id ?? null;
@@ -1480,14 +1510,33 @@ export async function updateTeacherLoad(
       }
     }
 
+    const linkedPlottedMinutes =
+      linkedEntries.length > 0
+        ? linkedEntries.reduce(
+            (sum, entry) =>
+              sum +
+              computeScheduleEntryDuration(
+                entry,
+                syncOptions?.timeSlots || [],
+                syncOptions?.timeSlotOverrides || [],
+                syncOptions?.sections || []
+              ),
+            0
+          )
+        : 0;
+
     const updatePayload: Record<string, unknown> = {
-      teaching_minutes_weekly: updates.teaching_minutes_weekly,
+      teaching_minutes_weekly:
+        linkedEntries.length > 0 ? linkedPlottedMinutes : updates.teaching_minutes_weekly,
       target_minutes_weekly: updates.teaching_minutes_weekly,
       ancillary_minutes_weekly: updates.ancillary_minutes_weekly ?? 0,
       ancillary_description: updates.ancillary_description || null,
     };
     if (updates.session_minutes !== undefined) updatePayload.session_minutes = updates.session_minutes;
-    if (updates.teacher_id) updatePayload.teacher_id = updates.teacher_id;
+    if (updates.teacher_id !== undefined) {
+      updatePayload.teacher_id = updates.teacher_id || null;
+      updatePayload.status = updates.teacher_id ? "Assigned" : "Draft";
+    }
     if (updates.subject_id) updatePayload.subject_id = updates.subject_id;
     if (updates.section_id) updatePayload.section_id = updates.section_id;
     if (updates.room_id !== undefined) updatePayload.room_id = updates.room_id || null;
@@ -1545,13 +1594,13 @@ export async function updateTeacherLoad(
     let updatedEntries: ScheduleEntry[] | undefined;
     if (
       linkedEntries.length > 0 &&
-      (updates.teacher_id ||
+      (updates.teacher_id !== undefined ||
         updates.subject_id ||
         updates.section_id ||
         updates.room_id !== undefined)
     ) {
       const entryPatch: Record<string, unknown> = {};
-      if (updates.teacher_id) entryPatch.teacher_id = updates.teacher_id;
+      if (updates.teacher_id !== undefined) entryPatch.teacher_id = updates.teacher_id || null;
       if (updates.subject_id) entryPatch.subject_id = updates.subject_id;
       if (updates.section_id) entryPatch.section_id = updates.section_id;
       if (updates.room_id !== undefined) entryPatch.room_id = updates.room_id || null;
@@ -1809,7 +1858,7 @@ export async function copyTeacherLoadsFromTerm(
     if (existingTargetEntriesRes.error) throw existingTargetEntriesRes.error;
 
     const rawSourceLoads = (sourceLoadsRes.data || []) as Array<{
-      teacher_id: string;
+      teacher_id: string | null;
       subject_id: string;
       section_id: string;
       teaching_minutes_weekly: number;
@@ -1954,12 +2003,12 @@ export async function copyTeacherLoadsFromTerm(
 
     const targetLoadMap = new Map<string, string>();
     for (const ex of existingTargetLoadsRes.data || []) {
-      targetLoadMap.set(`${ex.teacher_id}__${ex.subject_id}__${ex.section_id}`, ex.id);
+      targetLoadMap.set(`${ex.teacher_id || "UNASSIGNED"}__${ex.subject_id}__${ex.section_id}`, ex.id);
     }
 
     const rowsToInsert: Array<{
       term_id: string;
-      teacher_id: string;
+      teacher_id: string | null;
       subject_id: string;
       section_id: string;
       teaching_minutes_weekly: number;
@@ -1967,7 +2016,7 @@ export async function copyTeacherLoadsFromTerm(
       session_minutes: number | null;
       ancillary_minutes_weekly: number;
       ancillary_description: string | null;
-      status: "Assigned";
+      status: "Draft" | "Assigned";
     }> = [];
 
     let skippedCount = 0;
@@ -1979,7 +2028,7 @@ export async function copyTeacherLoadsFromTerm(
         continue;
       }
 
-      const dedupKey = `${load.teacher_id}__${load.subject_id}__${resolvedSectionId}`;
+      const dedupKey = `${load.teacher_id || "UNASSIGNED"}__${load.subject_id}__${resolvedSectionId}`;
       if (targetLoadMap.has(dedupKey)) {
         skippedCount += 1;
         continue;
@@ -1989,7 +2038,7 @@ export async function copyTeacherLoadsFromTerm(
       targetLoadMap.set(dedupKey, "__pending__");
       rowsToInsert.push({
         term_id: targetTermId,
-        teacher_id: load.teacher_id,
+        teacher_id: load.teacher_id || null,
         subject_id: load.subject_id,
         section_id: resolvedSectionId,
         teaching_minutes_weekly: load.teaching_minutes_weekly,
@@ -1997,7 +2046,7 @@ export async function copyTeacherLoadsFromTerm(
         session_minutes: load.session_minutes ?? null,
         ancillary_minutes_weekly: load.ancillary_minutes_weekly || 0,
         ancillary_description: load.ancillary_description || null,
-        status: "Assigned",
+        status: load.teacher_id ? "Assigned" : "Draft",
       });
     }
 
@@ -2011,7 +2060,7 @@ export async function copyTeacherLoadsFromTerm(
 
       for (const created of insertedLoads || []) {
         targetLoadMap.set(
-          `${created.teacher_id}__${created.subject_id}__${created.section_id}`,
+          `${created.teacher_id || "UNASSIGNED"}__${created.subject_id}__${created.section_id}`,
           created.id
         );
       }
@@ -2504,10 +2553,12 @@ export async function autoPopulateScheduleGrid(
     for (const l of termLoads) {
       const plan = computeLoadSessionPlan(l);
       planByLoadId.set(l.id, plan);
-      teacherWeeklyTargetMap.set(
-        l.teacher_id,
-        (teacherWeeklyTargetMap.get(l.teacher_id) || 0) + plan.targetWeekly
-      );
+      if (l.teacher_id) {
+        teacherWeeklyTargetMap.set(
+          l.teacher_id,
+          (teacherWeeklyTargetMap.get(l.teacher_id) || 0) + plan.targetWeekly
+        );
+      }
     }
 
     // Track each teacher's scheduled minutes per day across Mon-Fri
@@ -2528,7 +2579,8 @@ export async function autoPopulateScheduleGrid(
       rec[entry.day_of_week] = (rec[entry.day_of_week] || 0) + dur;
     }
 
-    const addTeacherDailyMinutes = (teacherId: string, day: DayOfWeek, mins: number) => {
+    const addTeacherDailyMinutes = (teacherId: string | null, day: DayOfWeek, mins: number) => {
+      if (!teacherId) return;
       const rec = ensureTeacherDayMap(teacherId);
       rec[day] = (rec[day] || 0) + mins;
     };
@@ -2556,10 +2608,11 @@ export async function autoPopulateScheduleGrid(
     // Helper: evaluate teacher daily balance cost if `addedByDay` is added to teacher's schedule.
     // Returns null if any day exceeds `maxDailyCap`.
     const evaluateTeacherBalanceCost = (
-      teacherId: string,
+      teacherId: string | null,
       addedByDay: Partial<Record<DayOfWeek, number>>,
       maxDailyCap: number
     ): number | null => {
+      if (!teacherId) return 0;
       const curr = ensureTeacherDayMap(teacherId);
       const weeklyTotal = teacherWeeklyTargetMap.get(teacherId) || 900;
       const idealDaily = Math.max(185, Math.min(300, weeklyTotal / 5));
@@ -2719,8 +2772,8 @@ export async function autoPopulateScheduleGrid(
       const tierB = getLoadSchedulingTier(b);
       if (tierA !== tierB) return tierA - tierB;
 
-      const tTotalA = teacherWeeklyTargetMap.get(a.teacher_id) || 0;
-      const tTotalB = teacherWeeklyTargetMap.get(b.teacher_id) || 0;
+      const tTotalA = a.teacher_id ? teacherWeeklyTargetMap.get(a.teacher_id) || 0 : 0;
+      const tTotalB = b.teacher_id ? teacherWeeklyTargetMap.get(b.teacher_id) || 0 : 0;
       if (tTotalA !== tTotalB) return tTotalB - tTotalA;
 
       const planA = planByLoadId.get(a.id);
@@ -2731,7 +2784,7 @@ export async function autoPopulateScheduleGrid(
     const newEntriesToInsert: Array<{
       term_id: string;
       load_id: string;
-      teacher_id: string;
+      teacher_id: string | null;
       subject_id: string;
       section_id: string;
       room_id: string | null;
@@ -2747,7 +2800,7 @@ export async function autoPopulateScheduleGrid(
       term_id: string;
       day_of_week: DayOfWeek;
       time_slot_id: string;
-      teacher_id: string;
+      teacher_id: string | null;
       section_id: string;
       room_id: string | null;
       custom_start_time?: string | null;
@@ -3187,7 +3240,7 @@ export async function autoPopulateScheduleGrid(
           loadId: load.id,
           subjectCode: load.subject?.subject_code || "Subject",
           sectionName: sectionObj.section_name,
-          teacherName: load.teacher?.full_name || "Faculty",
+          teacherName: load.teacher?.full_name || "Unassigned Teacher",
           requiredSessions: requiredCount,
           assignedSessions: finalPlottedCount,
           reason: `Lacks available conflict-free time slots (${finalPlottedCount}/${requiredCount} sessions plotted).`,
@@ -3198,7 +3251,7 @@ export async function autoPopulateScheduleGrid(
           loadId: load.id,
           subjectCode: load.subject?.subject_code || "Subject",
           sectionName: sectionObj.section_name,
-          teacherName: load.teacher?.full_name || "Faculty",
+          teacherName: load.teacher?.full_name || "Unassigned Teacher",
           requiredSessions: requiredCount,
           assignedSessions: 0,
           reason: "Teacher or Section completely booked during all available academic slots.",

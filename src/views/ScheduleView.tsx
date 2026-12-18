@@ -29,7 +29,7 @@ import {
 } from"lucide-react";
 
 export const ScheduleView: React.FC = () => {
-  const { isAdmin, isSchoolHead } = useAuth();
+  const { profile, isAdmin, isSchoolHead } = useAuth();
   const isPrivileged = isAdmin || isSchoolHead;
 
   const [activeTab, setActiveTab] = useState<"grid" |"loads" |"sf7" |"class_program">("grid");
@@ -63,6 +63,8 @@ export const ScheduleView: React.FC = () => {
   }>({});
   const [isLoadModalOpen, setIsLoadModalOpen] = useState<boolean>(false);
   const [preselectedLoadTeacherId, setPreselectedLoadTeacherId] = useState<string | undefined>(undefined);
+  const [preselectedLoadSubjectId, setPreselectedLoadSubjectId] = useState<string | undefined>(undefined);
+  const [preselectedLoadSectionId, setPreselectedLoadSectionId] = useState<string | undefined>(undefined);
   const [editingLoad, setEditingLoad] = useState<TeacherSubjectLoad | null>(null);
   const [isAutoPopulateModalOpen, setIsAutoPopulateModalOpen] = useState<boolean>(false);
   const [isClearGridModalOpen, setIsClearGridModalOpen] = useState<boolean>(false);
@@ -72,6 +74,22 @@ export const ScheduleView: React.FC = () => {
   const currentTerm =
     terms.find((t) => t.id === (selectedTermId || data.activeTerm?.id)) || data.activeTerm;
   const isGridLocked = Boolean(currentTerm?.is_schedule_locked);
+
+  const advisorySections = React.useMemo(
+    () =>
+      profile?.id
+        ? data.sections.filter((sec) => sec.adviser_id === profile.id)
+        : [],
+    [data.sections, profile?.id]
+  );
+  const isAdviser = advisorySections.length > 0 || profile?.role === "Adviser";
+  const canViewClassProgram = isPrivileged || isAdviser;
+
+  useEffect(() => {
+    if (!isLoading && activeTab === "class_program" && !canViewClassProgram) {
+      setActiveTab("grid");
+    }
+  }, [isLoading, activeTab, canViewClassProgram]);
 
   const loadData = useCallback(async (overrideTermId?: string) => {
     setIsLoading(true);
@@ -124,7 +142,10 @@ export const ScheduleView: React.FC = () => {
               : undefined,
         plotted_minutes_weekly: stats.plottedMinutes,
         plotted_slot_count: stats.slotCount,
-        teaching_minutes_weekly: stats.plottedMinutes,
+        teaching_minutes_weekly:
+          stats.slotCount > 0
+            ? stats.plottedMinutes
+            : load.target_minutes_weekly || load.teaching_minutes_weekly || 0,
       };
     });
   };
@@ -183,6 +204,13 @@ export const ScheduleView: React.FC = () => {
     }));
   };
 
+  const handleLoadsCreated = (newLoads: TeacherSubjectLoad[]) => {
+    setData((prev) => ({
+      ...prev,
+      loads: [...prev.loads, ...newLoads],
+    }));
+  };
+
   const handleLoadUpdated = (
     updatedLoad: TeacherSubjectLoad,
     updatedEntries?: ScheduleEntry[]
@@ -212,7 +240,7 @@ export const ScheduleView: React.FC = () => {
         if (
           removedLoad &&
           e.term_id === removedLoad.term_id &&
-          e.teacher_id === removedLoad.teacher_id &&
+          (e.teacher_id || null) === (removedLoad.teacher_id || null) &&
           e.subject_id === removedLoad.subject_id &&
           e.section_id === removedLoad.section_id
         ) {
@@ -385,21 +413,23 @@ export const ScheduleView: React.FC = () => {
             }`}
           >
             <FileSpreadsheet className="w-4 h-4" />
-            <span>DepEd SF7 Export</span>
+            <span>{isPrivileged ? "DepEd SF7 Export" : "My DepEd SF7"}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab("class_program")}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-              activeTab ==="class_program"
-                ?"bg-[#E6EFEA] text-[#0F3D2E]"
-                :"text-[#5C6660] hover:text-[#1C2420]"
-            }`}
-          >
-            <Layers className="w-4 h-4" />
-            <span>Class Program</span>
-          </button>
+          {canViewClassProgram && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("class_program")}
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                activeTab ==="class_program"
+                  ?"bg-[#E6EFEA] text-[#0F3D2E]"
+                  :"text-[#5C6660] hover:text-[#1C2420]"
+              }`}
+            >
+              <Layers className="w-4 h-4" />
+              <span>{isPrivileged ? "Class Program" : "My Class Program"}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -453,6 +483,7 @@ export const ScheduleView: React.FC = () => {
             <FacultyLoadingTable
               teachers={data.teachers}
               loads={data.loads}
+              subjects={data.subjects}
               scheduleEntries={data.scheduleEntries}
               timeSlots={data.timeSlots}
               timeSlotOverrides={data.timeSlotOverrides}
@@ -462,15 +493,20 @@ export const ScheduleView: React.FC = () => {
                 terms.find((t) => t.id === (selectedTermId || data.activeTerm?.id)) ||
                 data.activeTerm
               }
+              schoolSettings={data.schoolSettings}
               isPrivileged={isPrivileged}
-              onOpenAssignLoad={(teacherId) => {
+              onOpenAssignLoad={(teacherId, preset) => {
                 setEditingLoad(null);
                 setPreselectedLoadTeacherId(teacherId);
+                setPreselectedLoadSubjectId(preset?.subjectId);
+                setPreselectedLoadSectionId(preset?.sectionId);
                 setIsLoadModalOpen(true);
               }}
               onEditLoad={(load) => {
                 setEditingLoad(load);
                 setPreselectedLoadTeacherId(undefined);
+                setPreselectedLoadSubjectId(undefined);
+                setPreselectedLoadSectionId(undefined);
                 setIsLoadModalOpen(true);
               }}
               onLoadDeleted={handleLoadDeleted}
@@ -479,7 +515,7 @@ export const ScheduleView: React.FC = () => {
               onScheduleLoad={(load) =>
                 handleOpenAssignSlot({
                   sectionId: load.section_id,
-                  teacherId: load.teacher_id,
+                  teacherId: load.teacher_id || undefined,
                   loadId: load.id,
                 })
               }
@@ -494,19 +530,22 @@ export const ScheduleView: React.FC = () => {
               timeSlotOverrides={data.timeSlotOverrides}
               scheduleEntries={data.scheduleEntries}
               loads={data.loads}
-              activeTerm={data.activeTerm}
+              activeTerm={currentTerm}
               schoolSettings={data.schoolSettings}
+              currentUserProfile={profile}
+              canPrintAll={isPrivileged}
             />
           )}
 
-          {activeTab ==="class_program" && (
+          {activeTab ==="class_program" && canViewClassProgram && (
             <ClassProgramPrintView
-              sections={data.sections}
+              sections={isPrivileged ? data.sections : advisorySections}
               timeSlots={data.timeSlots}
               timeSlotOverrides={data.timeSlotOverrides}
               scheduleEntries={data.scheduleEntries}
-              activeTerm={data.activeTerm}
+              activeTerm={currentTerm}
               schoolSettings={data.schoolSettings}
+              canPrintAll={isPrivileged}
             />
           )}
         </>
@@ -549,6 +588,8 @@ export const ScheduleView: React.FC = () => {
             setIsLoadModalOpen(false);
             setEditingLoad(null);
             setPreselectedLoadTeacherId(undefined);
+            setPreselectedLoadSubjectId(undefined);
+            setPreselectedLoadSectionId(undefined);
           }}
           termId={selectedTermId || data.activeTerm?.id ||"f9e12395-85fc-4958-8829-5d5c991d4c3d"}
           teachers={data.teachers}
@@ -559,8 +600,11 @@ export const ScheduleView: React.FC = () => {
           timeSlots={data.timeSlots}
           timeSlotOverrides={data.timeSlotOverrides}
           preselectedTeacherId={preselectedLoadTeacherId}
+          preselectedSubjectId={preselectedLoadSubjectId}
+          preselectedSectionId={preselectedLoadSectionId}
           editingLoad={editingLoad}
           onLoadCreated={handleLoadCreated}
+          onLoadsCreated={handleLoadsCreated}
           onLoadUpdated={handleLoadUpdated}
           onRoomCreated={handleRoomCreated}
         />

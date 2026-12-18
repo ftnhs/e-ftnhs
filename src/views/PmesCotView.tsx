@@ -22,6 +22,7 @@ import {
   PPST_DOMAINS,
   PPST_STRANDS,
   PMES_BRACKET_ORDER,
+  PMES_REFERENCE_DRIVE,
   PMES_YEAR_SCHEDULES,
   convertCotMeanToPmesRating,
   getDefaultPmesSchoolYear,
@@ -624,6 +625,34 @@ export const PmesCotView: React.FC = () => {
         )}
       </div>
 
+      {/* Official PMES & COT Reference Drive Citation */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#FAF8F5] border border-[#E3DDD1] text-xs">
+        <div className="flex items-center gap-2 text-[#5C6660] min-w-0 flex-wrap">
+          <FileText className="w-4 h-4 text-[#0F3D2E] shrink-0" />
+          <span>Official PMES &amp; COT Reference Repository:</span>
+          <a
+            href={PMES_REFERENCE_DRIVE.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`Open ${PMES_REFERENCE_DRIVE.title} in Google Drive (opens in a new tab)`}
+            className="inline-flex items-center gap-1 font-bold text-[#0F3D2E] underline decoration-[#B8CEC5] underline-offset-2 hover:text-[#0A2B20] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[#0F3D2E] rounded"
+          >
+            <span>{PMES_REFERENCE_DRIVE.title}</span>
+            <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          </a>
+        </div>
+        <a
+          href={PMES_REFERENCE_DRIVE.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Open ${PMES_REFERENCE_DRIVE.title} folder in Google Drive (opens in a new tab)`}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E6EFEA] hover:bg-[#D4E6DC] text-[#0F3D2E] border border-[#B8CEC5] font-bold text-[11px] transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[#0F3D2E] shrink-0"
+        >
+          <span>Open Reference Drive</span>
+          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+        </a>
+      </div>
+
       {/* Main Content */}
       {isLoading ? (
         <div className="py-16 text-center text-sand-500 space-y-2">
@@ -1056,7 +1085,7 @@ export const PmesCotView: React.FC = () => {
                   <div className="pt-3 border-t border-sand-100 space-y-2.5">
                     <div className="flex items-start justify-between gap-2 text-[11px]">
                       <div className="text-sand-600 space-y-1">
-                        <strong className="text-cyprus-900 block">Suggested MOVs:</strong>
+                        <strong className="text-cyprus-900 block">MOVs:</strong>
                         {item.movOptions.length > 1 ? (
                           <ul className="list-disc pl-4 space-y-0.5 text-sand-700">
                             {item.movOptions.map((opt) => (

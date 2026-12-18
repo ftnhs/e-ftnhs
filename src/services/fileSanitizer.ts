@@ -97,13 +97,153 @@ export interface ParsedAssessmentItemMeta {
   topDistractorCount?: number;
 }
 
+export interface ExtractedSpreadsheetMetadata {
+  fileName: string;
+  sheetNames: string[];
+  preambleLines: string[];
+  detectedTitleHints: string[];
+  detectedSubjectHints: string[];
+  detectedSectionHints: string[];
+  detectedGradeHints: string[];
+  detectedDateIso?: string | null;
+  detectedExplicitTotalItems?: number | null;
+  hasExplicitDateSignal: boolean;
+  hasExplicitTotalItemsSignal: boolean;
+}
+
 export interface ParsedAssessmentOutput {
   examinees: StudentScoreRecord[];
   totalItems: number;
   detectedFormat: "Google Forms / Item Matrix" | "Simple Score Roster" | "Unknown";
   questionPrompts?: string[];
   itemMetadata?: ParsedAssessmentItemMeta[];
+  extractedMetadata?: ExtractedSpreadsheetMetadata;
   warning?: string;
+}
+
+function normalizePreambleText(val: string): string {
+  return String(val ?? "")
+    .replace(/^'/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function parseFlexibleDateToIso(rawVal: string): string | null {
+  const cleaned = normalizePreambleText(rawVal);
+  if (!cleaned || cleaned.length > 60) return null;
+
+  // Excel serial date (roughly years 1995-2075)
+  if (/^\d{5}(?:\.\d+)?$/.test(cleaned)) {
+    const serial = Math.floor(Number(cleaned));
+    if (serial >= 35000 && serial <= 65000) {
+      const utcMs = Date.UTC(1899, 11, 30) + serial * 86400000;
+      const d = new Date(utcMs);
+      if (!Number.isNaN(d.getTime())) {
+        return d.toISOString().slice(0, 10);
+      }
+    }
+  }
+
+  // YYYY-MM-DD or YYYY/MM/DD (with optional time suffix like Google Forms)
+  const ymd = cleaned.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$/);
+  if (ymd && ymd[1] && ymd[2] && ymd[3]) {
+    const y = Number(ymd[1]);
+    const m = Number(ymd[2]);
+    const d = Number(ymd[3]);
+    if (y >= 2000 && y <= 2099 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    }
+  }
+
+  // MM/DD/YYYY or DD/MM/YYYY (with optional time suffix)
+  const mdy = cleaned.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:\s.*)?$/);
+  if (mdy && mdy[1] && mdy[2] && mdy[3]) {
+    let p1 = Number(mdy[1]);
+    let p2 = Number(mdy[2]);
+    const y = Number(mdy[3]);
+    if (y >= 2000 && y <= 2099) {
+      if (p1 > 12 && p2 <= 12) {
+        [p1, p2] = [p2, p1];
+      }
+      if (p1 >= 1 && p1 <= 12 && p2 >= 1 && p2 <= 31) {
+        return `${y}-${String(p1).padStart(2, "0")}-${String(p2).padStart(2, "0")}`;
+      }
+    }
+  }
+
+  // Natural month string ("Oct 14, 2026", "14 October 2026")
+  if (/[a-zA-Z]{3,}/.test(cleaned) && /\b20\d{2}\b/.test(cleaned)) {
+    const parsed = new Date(cleaned.replace(/\bGMT[+-]\d+\b/i, "").trim());
+    if (!Number.isNaN(parsed.getTime())) {
+      const y = parsed.getFullYear();
+      if (y >= 2000 && y <= 2099) {
+        const m = String(parsed.getMonth() + 1).padStart(2, "0");
+        const d = String(parsed.getDate()).padStart(2, "0");
+        return `${y}-${m}-${d}`;
+      }
+    }
+  }
+
+  return null;
+}
+
+function getModalValue(values: string[]): string | null {
+  const counts = new Map<string, { display: string; count: number }>();
+  for (const raw of values) {
+    const clean = normalizePreambleText(raw);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    const prev = counts.get(key);
+    if (prev) {
+      prev.count += 1;
+    } else {
+      counts.set(key, { display: clean, count: 1 });
+    }
+  }
+  let bestDisplay: string | null = null;
+  let bestCount = 0;
+  counts.forEach((entry) => {
+    if (entry.count > bestCount) {
+      bestCount = entry.count;
+      bestDisplay = entry.display;
+    }
+  });
+  return bestDisplay;
+}
+
+function findAssessmentHeaderRow(matrix: string[][]): number {
+  const maxCheck = Math.min(12, Math.max(0, matrix.length - 2));
+  let bestIdx = 0;
+  let bestScore = -1;
+
+  for (let r = 0; r <= maxCheck; r++) {
+    const row = (matrix[r] || []).map((c) => normalizePreambleText(c));
+    const nonEmpty = row.filter(Boolean);
+    if (nonEmpty.length < 2) continue;
+
+    let score = r === 0 ? 1 : 0;
+    const hasNameCol = nonEmpty.some((c) =>
+      c.length <= 80 && /^(?:learner'?s?\s*)?(?:full\s*)?(?:name|student|learner|examinee)|name\s*of\s*(?:student|learner)/i.test(c)
+    );
+    const hasScoreCol = nonEmpty.some(
+      (c) => c.length <= 45 && /^(?:score|total\s*score|raw\s*score|points|rating|result)$/i.test(c)
+    );
+    const hasTimestampCol = nonEmpty.some((c) => /^(?:timestamp|submitted|email\s*address)$/i.test(c));
+    const itemHeaderCount = nonEmpty.filter((c) => /^(?:item\s*\d+|q\s*\d+|\d+)$/i.test(c)).length;
+
+    if (hasNameCol) score += 5;
+    if (hasScoreCol) score += 4;
+    if (hasTimestampCol) score += 3;
+    if (itemHeaderCount >= 3) score += 6;
+    if (nonEmpty.length >= 5 && (hasNameCol || hasScoreCol || hasTimestampCol)) score += 2;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = r;
+    }
+  }
+
+  return bestIdx;
 }
 
 /**
@@ -422,28 +562,31 @@ function gradeQuestionResponseMatrix(
   return { examinees, questionPrompts, itemMetadata, warning };
 }
 
-export interface ParsedAssessmentOutput {
-  examinees: StudentScoreRecord[];
-  totalItems: number;
-  detectedFormat: "Google Forms / Item Matrix" | "Simple Score Roster" | "Unknown";
-  questionPrompts?: string[];
-  itemMetadata?: ParsedAssessmentItemMeta[];
-  warning?: string;
-}
+const DATE_HEADER_REGEX =
+  /^(?:timestamp|submitted(?:\s*at)?|submission\s*date|test\s*date|exam\s*date|date)$/i;
+const SUBJECT_HEADER_REGEX =
+  /^(?:subject(?:\s*(?:name|code))?|learning\s*area|course)$/i;
+const SECTION_HEADER_REGEX =
+  /^(?:section|grade\s*(?:&|and)?\s*section|yr\.?\s*(?:&|and)?\s*sec\.?|class|track(?:\s*(?:\/|&|and)\s*strand)?|strand)$/i;
+const GRADE_HEADER_REGEX =
+  /^(?:grade(?:\s*level)?|yr\.?(?:\s*level)?|year(?:\s*level)?|level)$/i;
 
 /**
- * Ingests a CSV or XLSX file and parses student records with full formula sanitization.
+ * Ingests a CSV or XLSX file and parses student records with full formula sanitization
+ * and structured metadata extraction for AI detection.
  */
 export async function parseAssessmentFile(file: File): Promise<ParsedAssessmentOutput> {
   const isXLSX = file.name.endsWith(".xlsx") || file.name.endsWith(".xls");
 
   let matrix: string[][] = [];
+  let sheetNames: string[] = [];
 
   if (isXLSX) {
     // Dynamic import of xlsx ensures library only loads when needed
     const XLSX = await import("xlsx");
     const arrayBuffer = await file.arrayBuffer();
     const workbook = XLSX.read(arrayBuffer, { type: "array" });
+    sheetNames = workbook.SheetNames || [];
     const firstSheetName = workbook.SheetNames[0];
     if (!firstSheetName) {
       throw new Error("Uploaded workbook contains no sheets.");
@@ -471,16 +614,104 @@ export async function parseAssessmentFile(file: File): Promise<ParsedAssessmentO
     row.map((cell) => sanitizeSpreadsheetValue(cell))
   );
 
-  const rawHeaderRow = sanitizedMatrix[0] || [];
+  const headerRowIndex = findAssessmentHeaderRow(
+    sanitizedMatrix.map((r) => r.map((c) => c.replace(/^'/, "")))
+  );
+
+  const preambleRows = sanitizedMatrix
+    .slice(0, headerRowIndex)
+    .map((r) => r.map((c) => c.replace(/^'/, "").trim()).filter(Boolean))
+    .filter((r) => r.length > 0);
+
+  const rawHeaderRow = sanitizedMatrix[headerRowIndex] || [];
   const headerRow = rawHeaderRow.map((h) => h.replace(/^'/, "").trim());
   const dataRows = sanitizedMatrix
-    .slice(1)
+    .slice(headerRowIndex + 1)
     .map((row) => row.map((cell) => cell.replace(/^'/, "")))
     .filter((row) => row.some((cell) => cell.trim() !== ""));
 
   if (dataRows.length === 0) {
     throw new Error("File contains headers but no student response rows.");
   }
+
+  // Extract metadata hints from preamble rows, column headers, and row values
+  const preambleLines = preambleRows.map((r) => r.join(" | "));
+  const detectedTitleHints: string[] = [];
+  const detectedSubjectHints: string[] = [];
+  const detectedSectionHints: string[] = [];
+  const detectedGradeHints: string[] = [];
+  const dateCandidates: string[] = [];
+  let detectedExplicitTotalItems: number | null = null;
+
+  for (const row of preambleRows) {
+    for (let i = 0; i < row.length; i++) {
+      const cell = row[i] || "";
+      const next = row[i + 1] || "";
+
+      const kvMatch = cell.match(/^([A-Za-z\s&/().-]+?)\s*:\s*(.+)$/);
+      if (kvMatch && kvMatch[1] && kvMatch[2]) {
+        const key = kvMatch[1].trim().toLowerCase();
+        const val = kvMatch[2].trim();
+        if (/title|assessment|exam|quiz|test\s*name/.test(key)) detectedTitleHints.push(val);
+        else if (/subject|learning\s*area|course/.test(key)) detectedSubjectHints.push(val);
+        else if (/section|class/.test(key)) detectedSectionHints.push(val);
+        else if (/grade|year\s*level/.test(key)) detectedGradeHints.push(val);
+        else if (/date/.test(key)) {
+          const iso = parseFlexibleDateToIso(val);
+          if (iso) dateCandidates.push(iso);
+        } else if (/total\s*items|no\.?\s*of\s*items|items/.test(key)) {
+          const n = parseInt(val.replace(/[^\d]/g, ""), 10);
+          if (n > 0 && n <= 200) detectedExplicitTotalItems = n;
+        }
+        continue;
+      }
+
+      if (next) {
+        const lowerKey = cell.toLowerCase();
+        if (/^(?:assessment\s*)?title$|^exam$|^quiz$/.test(lowerKey)) detectedTitleHints.push(next);
+        else if (/^subject|^learning\s*area|^course/.test(lowerKey)) detectedSubjectHints.push(next);
+        else if (/^grade\s*(?:&|and)?\s*section$|^section$|^class$/.test(lowerKey)) {
+          detectedSectionHints.push(next);
+        } else if (/^grade(?:\s*level)?$/.test(lowerKey)) {
+          detectedGradeHints.push(next);
+        } else if (/^(?:test\s*)?date/.test(lowerKey)) {
+          const iso = parseFlexibleDateToIso(next);
+          if (iso) dateCandidates.push(iso);
+        } else if (/^(?:total|no\.?\s*of)\s*items/.test(lowerKey)) {
+          const n = parseInt(next.replace(/[^\d]/g, ""), 10);
+          if (n > 0 && n <= 200) detectedExplicitTotalItems = n;
+        }
+      }
+    }
+
+    if (row.length === 1 && row[0] && row[0].length >= 4 && !/republic of the philippines|department of education|fermin tayabas/i.test(row[0])) {
+      detectedTitleHints.push(row[0]);
+    }
+  }
+
+  // Scan explicit metadata columns in the examinee table
+  headerRow.forEach((col, colIdx) => {
+    const trimmed = col.trim();
+    if (!trimmed) return;
+    if (DATE_HEADER_REGEX.test(trimmed)) {
+      dataRows.forEach((row) => {
+        const iso = parseFlexibleDateToIso(row[colIdx] || "");
+        if (iso) dateCandidates.push(iso);
+      });
+    } else if (SUBJECT_HEADER_REGEX.test(trimmed)) {
+      const modal = getModalValue(dataRows.map((r) => r[colIdx] || ""));
+      if (modal) detectedSubjectHints.push(modal);
+    } else if (SECTION_HEADER_REGEX.test(trimmed)) {
+      const modal = getModalValue(dataRows.map((r) => r[colIdx] || ""));
+      if (modal) detectedSectionHints.push(modal);
+    } else if (GRADE_HEADER_REGEX.test(trimmed)) {
+      const modal = getModalValue(dataRows.map((r) => r[colIdx] || ""));
+      if (modal) detectedGradeHints.push(modal);
+    }
+  });
+
+  const modalDateIso = getModalValue(dateCandidates);
+  const hasExplicitDateSignal = Boolean(modalDateIso);
 
   // Detect columns safely:
   // 1) Student name column
@@ -533,13 +764,33 @@ export async function parseAssessmentFile(file: File): Promise<ParsedAssessmentO
       return;
     }
 
-    if (trimmed.length <= 40 && METADATA_HEADER_REGEX.test(trimmed)) {
+    if (
+      trimmed.length <= 40 &&
+      (METADATA_HEADER_REGEX.test(trimmed) ||
+        SUBJECT_HEADER_REGEX.test(trimmed) ||
+        SECTION_HEADER_REGEX.test(trimmed) ||
+        GRADE_HEADER_REGEX.test(trimmed))
+    ) {
       return;
     }
 
     // Any remaining populated column in a multi-column form export is treated as an assessment item
     itemCols.push(idx);
   });
+
+  const baseExtractedMeta: ExtractedSpreadsheetMetadata = {
+    fileName: file.name,
+    sheetNames,
+    preambleLines,
+    detectedTitleHints,
+    detectedSubjectHints,
+    detectedSectionHints,
+    detectedGradeHints,
+    detectedDateIso: modalDateIso,
+    detectedExplicitTotalItems,
+    hasExplicitDateSignal,
+    hasExplicitTotalItemsSignal: false,
+  };
 
   if (itemCols.length >= 3) {
     // FORMAT A: Item-by-item response matrix (Binary OR Google Forms text/MCQ responses)
@@ -562,6 +813,10 @@ export async function parseAssessmentFile(file: File): Promise<ParsedAssessmentO
       detectedFormat: "Google Forms / Item Matrix",
       questionPrompts: graded.questionPrompts,
       itemMetadata: graded.itemMetadata,
+      extractedMetadata: {
+        ...baseExtractedMeta,
+        hasExplicitTotalItemsSignal: true,
+      },
       warning: graded.warning,
     };
   }
@@ -599,7 +854,8 @@ export async function parseAssessmentFile(file: File): Promise<ParsedAssessmentO
     });
   });
 
-  const totalItems = Math.max(maxFromCells, maxDetectedScore, 20);
+  const explicitMax = Math.max(maxFromCells, detectedExplicitTotalItems || 0);
+  const totalItems = Math.max(explicitMax, maxDetectedScore, 20);
   examinees.forEach((e) => {
     e.percentage = Number(((e.raw_score / totalItems) * 100).toFixed(2));
     const roundedCorrect = Math.min(totalItems, Math.max(0, Math.round(e.raw_score)));
@@ -612,6 +868,10 @@ export async function parseAssessmentFile(file: File): Promise<ParsedAssessmentO
     examinees,
     totalItems,
     detectedFormat: "Simple Score Roster",
+    extractedMetadata: {
+      ...baseExtractedMeta,
+      hasExplicitTotalItemsSignal: explicitMax > 0,
+    },
     warning:
       "Parsed score roster without per-item responses. Upload the full response matrix CSV/XLSX for exact per-item Difficulty Index (Dj).",
   };

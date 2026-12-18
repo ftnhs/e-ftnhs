@@ -106,6 +106,18 @@ export function computePassingScore(totalItems: number): number {
 }
 
 /**
+ * Formats stored AssessmentType into consistent display label (normalizing legacy Quarterly Exam -> Term Exam).
+ */
+export function formatAssessmentType(assessmentType?: string | null): string {
+  if (!assessmentType) return "Summative Test";
+  if (assessmentType === "Quarterly Exam" || assessmentType === "Term Exam") return "Term Exam";
+  if (assessmentType === "Summative") return "Summative Test";
+  if (assessmentType === "Diagnostic") return "Diagnostic Test";
+  if (assessmentType === "Formative") return "Formative Assessment";
+  return assessmentType;
+}
+
+/**
  * Formats stored GradingPeriod code ('T1' | 'T2' | 'T3') into display label ('Term 1', etc.).
  */
 export function formatGradingPeriod(period?: string | null): string {

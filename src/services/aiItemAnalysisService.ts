@@ -1,4 +1,452 @@
-import type { Assessment, AssessmentItemAnalysis } from "../types";
+import type {
+  Assessment,
+  AssessmentItemAnalysis,
+  AssessmentType,
+  GradingPeriod,
+  Section,
+  Subject,
+} from "../types";
+import { parseFlexibleDateToIso, type ParsedAssessmentOutput } from "./fileSanitizer";
+import { formatAssessmentType } from "./statsEngine";
+
+export interface AIDetectedField<T> {
+  value: T;
+  detected: boolean;
+  reason?: string;
+}
+
+export interface AIDetectedAssessmentMetadata {
+  title: AIDetectedField<string>;
+  subjectId: AIDetectedField<string>;
+  sectionId: AIDetectedField<string>;
+  assessmentType: AIDetectedField<AssessmentType>;
+  gradingPeriod: AIDetectedField<GradingPeriod>;
+  testDate: AIDetectedField<string>;
+  totalItems: AIDetectedField<number>;
+  detectedCount: number;
+  summaryNote: string;
+}
+
+const SUBJECT_TOPIC_HINTS: Array<{ keywords: RegExp; subjectRegex: RegExp; label: string }> = [
+  {
+    keywords: /\b(java|python|thread|runnable|loop|array|html|css|sql|algorithm|variable|compiler|function|class\s+\w+|public\s+static|database|programming)\b/i,
+    subjectRegex: /programming|computer|ict|empowerment|techpro|tech\s*voc/i,
+    label: "ICT / Programming terminology",
+  },
+  {
+    keywords: /\b(polynomial|quadratic|trigonometr|logarithm|derivative|integral|probability|variance|standard deviation|hypotenuse|equation|algebra|geometry|fraction)\b/i,
+    subjectRegex: /math|mathematics|statistics|calculus|general\s*math/i,
+    label: "Mathematics terminology",
+  },
+  {
+    keywords: /\b(photosynthesis|mitosis|atom|molecule|newton|velocity|acceleration|ecosystem|plate tectonics|element|periodic table|organism|gravity|chemical)\b/i,
+    subjectRegex: /science|biology|chemistry|physics|earth/i,
+    label: "Science terminology",
+  },
+  {
+    keywords: /\b(araling|kasaysayan|ekonomiks|demand|supply|inflation|constitution|barangay|kolonyalismo|kabihasnan|pilipinas|heograpiya|asean)\b/i,
+    subjectRegex: /araling\s*panlipunan|\bap\b|understanding\s*culture|politics|economics|social/i,
+    label: "Araling Panlipunan / Social Science terminology",
+  },
+  {
+    keywords: /\b(wika|panitikan|pangungusap|pandiwa|pangngalan|sanaysay|talumpati|florante|noli|ibong adarna|komunikasyon|pagbasa)\b/i,
+    subjectRegex: /filipino|komunikasyon|pagbasa|panitikan/i,
+    label: "Filipino terminology",
+  },
+  {
+    keywords: /\b(grammar|thesis statement|essay|comprehension|literature|metaphor|simile|communication model|paragraph|citing sources|research paper|citation)\b/i,
+    subjectRegex: /english|oral\s*comm|reading\s*and\s*writing|eapp|21st\s*century|research/i,
+    label: "English / Communication terminology",
+  },
+  {
+    keywords: /\b(music|arts|rhythmic|tempo|painting|sculpture|physical\s*education|fitness|exercise|first\s*aid|nutrition|wellness|sports)\b/i,
+    subjectRegex: /mapeh|music|arts|physical\s*education|health|\bpe\b|\bpeh\b/i,
+    label: "MAPEH / PEH terminology",
+  },
+  {
+    keywords: /\b(pagpapakatao|values|moral|virtue|ethics|dignity|conscience|pakikipagkapwa|gmrc)\b/i,
+    subjectRegex: /pagpapakatao|values|gmrc|\besp\b/i,
+    label: "GMRC / Values Education terminology",
+  },
+  {
+    keywords: /\b(cookery|carpentry|welding|agriculture|handicraft|sewing|baking|electronics|tle|epp|entrepreneurship|dressmaking|housekeeping)\b/i,
+    subjectRegex: /\btle\b|\bepp\b|technical|livelihood|entrepreneurship/i,
+    label: "TLE / EPP / TVL terminology",
+  },
+];
+
+const SUBJECT_ALIAS_PAIRS: Array<[RegExp, RegExp]> = [
+  [/\bmath(?:ematics)?\b/i, /math/i],
+  [/\bgen\.?\s*math\b/i, /general\s*math/i],
+  [/\bstats?\b/i, /statistics/i],
+  [/\beng(?:lish)?\b/i, /english/i],
+  [/\bfil(?:ipino)?\b/i, /filipino/i],
+  [/\bsci(?:ence)?\b/i, /science/i],
+  [/\bap\b|araling\s*pan/i, /araling\s*panlipunan|\bap\b/i],
+  [/\besp\b|\bgmrc\b|\bve\b|values/i, /pagpapakatao|values|gmrc/i],
+  [/\btle\b|\bepp\b/i, /\btle\b|\bepp\b/i],
+  [/\bmapeh\b/i, /mapeh/i],
+  [/\bmusic\s*(?:&|and)?\s*arts\b|\bm\.?a\.?\b/i, /music.*arts|mapeh/i],
+  [/\b(?:pe|peh|physical\s*ed(?:ucation)?)\b/i, /physical\s*education|mapeh/i],
+  [/\beapp\b/i, /english\s*for\s*academic/i],
+  [/\boral\s*comm/i, /oral\s*communication/i],
+  [/\bper(?:sonal)?\s*dev/i, /personal\s*development/i],
+  [/\bels\b|earth\s*(?:&|and)?\s*life/i, /earth\s*(?:and|&)\s*life/i],
+  [/\bucsp\b/i, /understanding\s*culture/i],
+  [/\bkompan\b|komunikasyon/i, /komunikasyon/i],
+  [/\bpagbasa\b/i, /pagbasa/i],
+  [/\bmil\b|media\s*(?:&|and)?\s*info/i, /media\s*and\s*information/i],
+  [/\bemp(?:owerment)?\s*tech/i, /empowerment/i],
+  [/\bcomp(?:uter)?\s*prog/i, /programming|computer/i],
+];
+
+function normalizeAlphaNum(raw: string): string {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function cleanTitleFromFilename(fileName: string): string {
+  const withoutExt = fileName.replace(/\.[^/.]+$/, "");
+  const stripped = withoutExt
+    .replace(/\(\s*(?:responses?|results?|answers?|export|final|copy|\d+)\s*\)/gi, "")
+    .replace(/\[\s*\d+\s*\]/g, "")
+    .replace(/[_]+/g, " ")
+    .replace(/\s+-\s+(?:responses?|results?)$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!stripped || /^(?:responses?|export|sheet\d*|book\d*|untitled|test|data|quiz|exam)$/i.test(stripped)) {
+    return "";
+  }
+  return stripped;
+}
+
+/**
+ * AI-Assisted Assessment Metadata Detector:
+ * Analyzes uploaded spreadsheet filenames, sheet names, banner/preamble rows, table metadata columns,
+ * respondent timestamps, item count, and question prompts to auto-populate all 7 import fields.
+ */
+export function detectAssessmentMetadataFromUpload(
+  parsed: ParsedAssessmentOutput,
+  fileName: string,
+  subjects: Subject[],
+  sections: Section[],
+  defaultPeriod: GradingPeriod,
+  defaultDateIso: string
+): AIDetectedAssessmentMetadata {
+  const meta = parsed.extractedMetadata;
+  const promptSample = (parsed.questionPrompts || []).slice(0, 30).join(" ");
+  const cleanName = cleanTitleFromFilename(fileName);
+  const fullContext = [
+    cleanName,
+    ...(meta?.sheetNames || []),
+    ...(meta?.preambleLines || []),
+    ...(meta?.detectedTitleHints || []),
+    ...(meta?.detectedSubjectHints || []),
+    ...(meta?.detectedSectionHints || []),
+    ...(meta?.detectedGradeHints || []),
+  ]
+    .filter(Boolean)
+    .join(" | ");
+
+  // 1. Detect Grade & Section
+  let bestSection: Section | null = null;
+  let bestSectionScore = 0;
+  let sectionReason = "";
+
+  const sectionHints = [
+    ...(meta?.detectedSectionHints || []),
+    ...((meta?.detectedGradeHints || []).length > 0 && (meta?.detectedSectionHints || []).length === 0
+      ? meta?.detectedGradeHints || []
+      : []),
+    fullContext,
+  ];
+  const explicitGradeNumbers = Array.from(
+    new Set(
+      [...(meta?.detectedGradeHints || []), fullContext]
+        .join(" ")
+        .match(/\b(?:grade|gr\.?|g)?\s*(7|8|9|10|11|12)\b/gi) || []
+    )
+  )
+    .map((m) => Number(m.replace(/[^\d]/g, "")))
+    .filter((n) => n >= 7 && n <= 12);
+
+  for (const sec of sections) {
+    const secNorm = normalizeAlphaNum(sec.section_name);
+    const secCompact = secNorm.replace(/\s+/g, "");
+    const gradeStr = String(sec.grade_level);
+    let score = 0;
+    let reason = "";
+
+    for (let hIdx = 0; hIdx < sectionHints.length; hIdx++) {
+      const hint = sectionHints[hIdx] || "";
+      const hintNorm = normalizeAlphaNum(hint);
+      const hintCompact = hintNorm.replace(/\s+/g, "");
+      if (!hintNorm) continue;
+
+      const isColumnHint = hIdx < (meta?.detectedSectionHints.length || 0);
+      if (isColumnHint && secNorm && hintNorm === secNorm) {
+        score = Math.max(score, 1.0);
+        reason = `Matched section column "${hint}"`;
+      } else if (
+        secNorm.length >= 3 &&
+        (new RegExp(`\\b${secNorm.replace(/\s+/g, "\\s+")}\\b`, "i").test(hintNorm) ||
+          (secCompact.length >= 4 && hintCompact.includes(secCompact)))
+      ) {
+        const candidate = isColumnHint ? 0.95 : 0.78;
+        if (candidate > score) {
+          score = candidate;
+          reason = isColumnHint
+            ? `Matched section column "${hint}"`
+            : `Detected "${sec.section_name}" in file metadata`;
+        }
+      }
+
+      if (
+        explicitGradeNumbers.includes(sec.grade_level) &&
+        score > 0
+      ) {
+        score += 0.15;
+        reason = `Matched Grade ${gradeStr} - ${sec.section_name}`;
+      }
+    }
+
+    if (score > bestSectionScore) {
+      bestSectionScore = score;
+      bestSection = sec;
+      sectionReason = reason;
+    }
+  }
+
+  const sectionDetected = Boolean(bestSection && bestSectionScore >= 0.75);
+
+  // 2. Detect Subject
+  let bestSubject: Subject | null = null;
+  let bestSubjectScore = 0;
+  let subjectReason = "";
+
+  const subjectHintStrings = [
+    ...(meta?.detectedSubjectHints || []),
+    cleanName,
+    ...(meta?.preambleLines || []),
+  ];
+
+  for (const subj of subjects) {
+    const nameNorm = normalizeAlphaNum(subj.subject_name);
+    const codeNorm = normalizeAlphaNum(subj.subject_code);
+    let score = 0;
+    let reason = "";
+
+    for (let hIdx = 0; hIdx < subjectHintStrings.length; hIdx++) {
+      const hint = subjectHintStrings[hIdx] || "";
+      const hintNorm = normalizeAlphaNum(hint);
+      if (!hintNorm) continue;
+      const isExplicitSubjCol = hIdx < (meta?.detectedSubjectHints.length || 0);
+
+      if (codeNorm && codeNorm.length >= 2 && new RegExp(`\\b${codeNorm}\\b`, "i").test(hintNorm)) {
+        const s = isExplicitSubjCol ? 1.0 : 0.85;
+        if (s > score) {
+          score = s;
+          reason = `Matched subject code "${subj.subject_code}"`;
+        }
+      }
+
+      if (nameNorm && nameNorm.length >= 3 && hintNorm.includes(nameNorm)) {
+        const s = isExplicitSubjCol ? 1.0 : 0.9;
+        if (s > score) {
+          score = s;
+          reason = `Matched "${subj.subject_name}"`;
+        }
+      }
+
+      // Check DepEd shorthand aliases
+      for (const [aliasRegex, targetSubjRegex] of SUBJECT_ALIAS_PAIRS) {
+        if (aliasRegex.test(hint) && targetSubjRegex.test(subj.subject_name)) {
+          const s = isExplicitSubjCol ? 0.92 : 0.76;
+          if (s > score) {
+            score = s;
+            reason = `Recognized "${subj.subject_name}" from metadata/filename`;
+          }
+        }
+      }
+    }
+
+    // Curriculum vocabulary AI classification from question prompts
+    if (promptSample.length >= 25) {
+      for (const rule of SUBJECT_TOPIC_HINTS) {
+        if (rule.keywords.test(promptSample) && rule.subjectRegex.test(`${subj.subject_name} ${subj.subject_code}`)) {
+          const s = 0.72;
+          if (s > score) {
+            score = s;
+            reason = `AI curriculum inference (${rule.label})`;
+          }
+        }
+      }
+    }
+
+    // Boost subject whose grade_level aligns with detected section grade
+    if (score > 0 && sectionDetected && bestSection && subj.grade_level === bestSection.grade_level) {
+      score += 0.12;
+    }
+
+    if (score > bestSubjectScore) {
+      bestSubjectScore = score;
+      bestSubject = subj;
+      subjectReason = reason;
+    }
+  }
+
+  const subjectDetected = Boolean(bestSubject && bestSubjectScore >= 0.7);
+
+  // 3. Detect Assessment Type
+  let detectedType: AssessmentType = "Summative";
+  let typeDetected = false;
+  let typeReason = "Not explicitly specified — select Assessment Type manually";
+
+  if (/\b(?:term\s*exam|term\s*[123]\s*exam|quarterly\s*exam|periodical\s*(?:test|exam)|periodic\s*(?:test|exam)|midterm|final\s*exam|exam(?:ination)?)\b/i.test(fullContext)) {
+    detectedType = "Term Exam";
+    typeDetected = true;
+    typeReason = "Detected Term / Periodic Examination keywords";
+  } else if (/\b(?:diagnostic|pre[-\s]*test|baseline)\b/i.test(fullContext)) {
+    detectedType = "Diagnostic";
+    typeDetected = true;
+    typeReason = "Detected Diagnostic / Pre-test keywords";
+  } else if (/\b(?:formative|quiz|seatwork|exit\s*ticket|drill|activity)\b/i.test(fullContext)) {
+    detectedType = "Formative";
+    typeDetected = true;
+    typeReason = "Detected Formative / Quiz keywords";
+  } else if (/\b(?:summative|long\s*test|unit\s*test|chapter\s*test|post[-\s]*test)\b/i.test(fullContext)) {
+    detectedType = "Summative";
+    typeDetected = true;
+    typeReason = "Detected Summative Test keywords";
+  } else if (parsed.extractedMetadata?.hasExplicitTotalItemsSignal) {
+    if (parsed.totalItems === 50 || parsed.totalItems === 60) {
+      detectedType = "Term Exam";
+      typeDetected = true;
+      typeReason = `Matched DepEd ${parsed.totalItems}-item Term Exam standard`;
+    } else if (parsed.totalItems === 25 || parsed.totalItems === 30) {
+      detectedType = "Summative";
+      typeDetected = true;
+      typeReason = `Matched DepEd ${parsed.totalItems}-item Summative Test standard`;
+    }
+  }
+
+  // 4. Detect Test Date
+  let detectedDate = defaultDateIso;
+  let dateDetected = false;
+  let dateReason = "Not found in file — confirm or pick Test Date manually";
+
+  if (meta?.detectedDateIso) {
+    detectedDate = meta.detectedDateIso;
+    dateDetected = true;
+    dateReason = "Extracted from file Timestamp / Date column";
+  } else {
+    const fnDateMatch = fullContext.match(/\b(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{4})\b/);
+    if (fnDateMatch && fnDateMatch[1]) {
+      const iso = parseFlexibleDateToIso(fnDateMatch[1]);
+      if (iso) {
+        detectedDate = iso;
+        dateDetected = true;
+        dateReason = "Extracted date from filename / header";
+      }
+    }
+  }
+
+  // 5. Detect Grading Period (T1 | T2 | T3)
+  let detectedPeriod: GradingPeriod = defaultPeriod;
+  let periodDetected = false;
+  let periodReason = "Not specified in file — using active term (editable)";
+
+  if (/\b(?:term\s*1|1st\s*term|first\s*term|t1|q1|1st\s*quarter|first\s*quarter)\b/i.test(fullContext)) {
+    detectedPeriod = "T1";
+    periodDetected = true;
+    periodReason = "Detected Term 1 indicator in file";
+  } else if (/\b(?:term\s*2|2nd\s*term|second\s*term|t2|q2|2nd\s*quarter|second\s*quarter)\b/i.test(fullContext)) {
+    detectedPeriod = "T2";
+    periodDetected = true;
+    periodReason = "Detected Term 2 indicator in file";
+  } else if (/\b(?:term\s*3|3rd\s*term|third\s*term|t3|q3|q4|3rd\s*quarter|4th\s*quarter|third\s*quarter|fourth\s*quarter)\b/i.test(fullContext)) {
+    detectedPeriod = "T3";
+    periodDetected = true;
+    periodReason = "Detected Term 3 indicator in file";
+  } else if (dateDetected && detectedDate) {
+    const month = Number(detectedDate.split("-")[1] || 0);
+    if (month >= 6 && month <= 9) {
+      detectedPeriod = "T1";
+      periodDetected = true;
+      periodReason = "Inferred Term 1 from detected test date";
+    } else if (month >= 10 && month <= 12) {
+      detectedPeriod = "T2";
+      periodDetected = true;
+      periodReason = "Inferred Term 2 from detected test date";
+    } else if (month >= 1 && month <= 4) {
+      detectedPeriod = "T3";
+      periodDetected = true;
+      periodReason = "Inferred Term 3 from detected test date";
+    }
+  }
+
+  // 6. Detect Assessment Title
+  const explicitTitle = meta?.detectedTitleHints.find((t) => t.trim().length >= 4)?.trim();
+  let finalTitle = "";
+  let titleDetected = false;
+  let titleReason = "Could not infer title — please type Assessment Title";
+
+  if (explicitTitle) {
+    finalTitle = explicitTitle;
+    titleDetected = true;
+    titleReason = "Extracted from spreadsheet header";
+  } else if (cleanName) {
+    finalTitle = cleanName;
+    titleDetected = true;
+    titleReason = "Derived from uploaded filename";
+  } else if (subjectDetected && bestSubject) {
+    finalTitle = `${detectedPeriod === "T1" ? "Term 1" : detectedPeriod === "T2" ? "Term 2" : "Term 3"} ${formatAssessmentType(detectedType)} in ${bestSubject.subject_name}`;
+    titleDetected = true;
+    titleReason = "Synthesized from AI-detected subject & term";
+  }
+
+  // 7. Total Test Items
+  const itemsDetected = Boolean(meta?.hasExplicitTotalItemsSignal && parsed.totalItems > 0);
+  const totalItemsReason = itemsDetected
+    ? parsed.detectedFormat === "Google Forms / Item Matrix"
+      ? `Counted ${parsed.totalItems} question column(s) in response matrix`
+      : `Extracted explicit ${parsed.totalItems}-item total from score sheet`
+    : "No explicit max-items column found — verify or edit manually";
+
+  const detectedCount = [
+    titleDetected,
+    subjectDetected,
+    sectionDetected,
+    typeDetected,
+    periodDetected,
+    dateDetected,
+    itemsDetected,
+  ].filter(Boolean).length;
+
+  return {
+    title: { value: finalTitle, detected: titleDetected, reason: titleReason },
+    subjectId: {
+      value: subjectDetected && bestSubject ? bestSubject.id : "",
+      detected: subjectDetected,
+      reason: subjectDetected ? subjectReason : "Not detected in file — select Subject manually",
+    },
+    sectionId: {
+      value: sectionDetected && bestSection ? bestSection.id : "",
+      detected: sectionDetected,
+      reason: sectionDetected ? sectionReason : "Not detected in file — select Grade & Section manually",
+    },
+    assessmentType: { value: detectedType, detected: typeDetected, reason: typeReason },
+    gradingPeriod: { value: detectedPeriod, detected: periodDetected, reason: periodReason },
+    testDate: { value: detectedDate, detected: dateDetected, reason: dateReason },
+    totalItems: { value: parsed.totalItems || 20, detected: itemsDetected, reason: totalItemsReason },
+    detectedCount,
+    summaryNote: `AI analyzed file metadata and prompts: auto-filled ${detectedCount}/7 assessment fields.`,
+  };
+}
 
 export interface LeastLearnedIntervention {
   itemNumber: number;
@@ -209,7 +657,7 @@ export function generateAIItemAnalysisReport(
       : "Low / Unmastered Competency Zone";
 
   const executiveSummary = [
-    `Across N = ${examinees} examinees on this ${totalItems}-item ${assessment.assessment_type}, the class recorded a Mean Score of ${mean.toFixed(2)}/${totalItems} (SD = ${sd.toFixed(2)}) and a Mean Percentage Score (MPS) of ${mps.toFixed(2)}%, classifying overall performance under "${masteryVerdict}" (DepEd Order No. 8 s. 2015).`,
+    `Across N = ${examinees} examinees on this ${totalItems}-item ${formatAssessmentType(assessment.assessment_type)}, the class recorded a Mean Score of ${mean.toFixed(2)}/${totalItems} (SD = ${sd.toFixed(2)}) and a Mean Percentage Score (MPS) of ${mps.toFixed(2)}%, classifying overall performance under "${masteryVerdict}" (DepEd Order No. 8 s. 2015).`,
     mps >= 75
       ? `${passingRate.toFixed(1)}% of learners met or exceeded the ${assessment.passing_score}-point (75%) DepEd passing threshold, surpassing the 75% institutional MPS benchmark.`
       : `${passingRate.toFixed(1)}% of learners reached the ${assessment.passing_score}-point (75%) passing score, trailing the 75.00% DepEd MPS target by ${(75 - mps).toFixed(2)} percentage points and requiring targeted reteaching.`,

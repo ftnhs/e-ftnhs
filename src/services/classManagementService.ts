@@ -689,7 +689,7 @@ export async function syncSectionSubjectsFromLoads(
 
   const rows = loads
     .filter((l: { subject?: Subject }) => Boolean(l.subject))
-    .map((l: { term_id: string; section_id: string; subject_id: string; teacher_id: string; subject: Subject }, idx: number) => {
+    .map((l: { term_id: string; section_id: string; subject_id: string; teacher_id: string | null; subject: Subject }, idx: number) => {
       const inferred = inferCurriculumAndUnits(
         section.grade_level,
         l.subject,

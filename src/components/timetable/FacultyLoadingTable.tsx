@@ -4,6 +4,8 @@ import type {
   TeacherSubjectLoad,
   Profile,
   ScheduleEntry,
+  SchoolSettings,
+  Subject,
   TimeSlot,
   TimeSlotOverride,
   Section,
@@ -11,6 +13,7 @@ import type {
 import {
   computeTeacherLoadingSummaries,
   computeLoadScheduleCoverage,
+  resolveScheduleEntryTime,
   deleteTeacherLoad,
   type LoadScheduleCoverage,
 } from "../../services/timetableService";
@@ -29,20 +32,28 @@ import {
   CheckCircle2,
   CalendarPlus,
   ListChecks,
+  UserPlus,
+  BarChart3,
 } from "lucide-react";
 import { UnplottedSubjectsModal } from "./UnplottedSubjectsModal";
+import { TeachingMinutesReport } from "./TeachingMinutesReport";
 
 interface FacultyLoadingTableProps {
   teachers: Profile[];
   loads: TeacherSubjectLoad[];
+  subjects?: Subject[];
   scheduleEntries?: ScheduleEntry[];
   timeSlots?: TimeSlot[];
   timeSlotOverrides?: TimeSlotOverride[];
   sections?: Section[];
   terms?: AcademicTerm[];
   currentTerm?: AcademicTerm | null;
+  schoolSettings?: SchoolSettings | null;
   isPrivileged: boolean;
-  onOpenAssignLoad: (teacherId?: string) => void;
+  onOpenAssignLoad: (
+    teacherId?: string,
+    preset?: { subjectId?: string; sectionId?: string }
+  ) => void;
   onEditLoad: (load: TeacherSubjectLoad) => void;
   onLoadDeleted: (loadId: string) => void;
   onScheduleLoad?: (load: TeacherSubjectLoad) => void;
@@ -68,6 +79,12 @@ interface FacultyLoadingTableProps {
   }>;
 }
 
+function formatCompactHours(mins: number): string {
+  const safe = Math.max(0, Math.round(mins));
+  const hrs = safe / 60;
+  return Number.isInteger(hrs) ? `${hrs} ${hrs === 1 ? "hr" : "hrs"}` : `${hrs.toFixed(1)} hrs`;
+}
+
 function formatHoursAndMinutes(mins: number): string {
   const safe = Math.max(0, Math.round(mins));
   if (safe < 60) {
@@ -86,15 +103,37 @@ type PendingClearAction =
   | { mode: "clear-only" }
   | { mode: "clear-and-populate"; sourceTermId: string; includeScheduleGrid: boolean };
 
+function pickDefaultSectionIdForSubject(subj: Subject, sections: Section[]): string {
+  if (!sections.length) return "";
+  const sameGrade = sections.filter((s) => s.grade_level === subj.grade_level);
+  const pool = sameGrade.length > 0 ? sameGrade : sections;
+  const subTrack = (subj.track_strand || "").toUpperCase();
+  const subCode = (subj.subject_code || "").toUpperCase();
+  const match = pool.find((s) => {
+    const secName = s.section_name.toUpperCase();
+    if (subCode.includes("ICT") && secName.includes("ICT")) return true;
+    if (subTrack.includes("HUMSS") && secName.includes("HUMSS")) return true;
+    if (subTrack.includes("TECHPRO") && secName.includes("TECHPRO")) return true;
+    if (subTrack.includes("ICT") && !subTrack.includes("TECHPRO") && secName === "ICT") return true;
+    if (subTrack.includes("ACADEMIC") && (s.track_strand || "").toUpperCase().includes("ACADEMIC")) {
+      return true;
+    }
+    return false;
+  });
+  return (match || pool[0])?.id || "";
+}
+
 export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
   teachers,
   loads,
+  subjects = [],
   scheduleEntries,
   timeSlots,
   timeSlotOverrides,
   sections,
   terms = [],
   currentTerm = null,
+  schoolSettings = null,
   isPrivileged,
   onOpenAssignLoad,
   onEditLoad,
@@ -105,6 +144,11 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [selectedDepartment, setSelectedDepartment] = useState<string>("All");
+  const [selectedSectionId, setSelectedSectionId] = useState<string>("all");
+  const [facultyViewMode, setFacultyViewMode] = useState<"table" | "report">("table");
+  const [sectionChoiceBySubjectId, setSectionChoiceBySubjectId] = useState<Record<string, string>>(
+    {}
+  );
   const [showIncompleteOnly, setShowIncompleteOnly] = useState<boolean>(false);
   const [isUnplottedModalOpen, setIsUnplottedModalOpen] = useState<boolean>(false);
 
@@ -376,11 +420,255 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
       const cov = coverageByLoadId.get(load.id);
       if (cov?.isIncomplete) {
         count += 1;
-        teacherIds.add(load.teacher_id);
+        if (load.teacher_id) {
+          teacherIds.add(load.teacher_id);
+        }
       }
     }
     return { incompleteLoadsCount: count, incompleteTeacherIds: teacherIds };
   }, [loads, coverageByLoadId]);
+
+  const sortedSections = useMemo(() => {
+    return [...(sections || [])].sort((a, b) => {
+      if (a.grade_level !== b.grade_level) return a.grade_level - b.grade_level;
+      return a.section_name.localeCompare(b.section_name);
+    });
+  }, [sections]);
+
+  const selectedSectionObj = useMemo(
+    () => sortedSections.find((s) => s.id === selectedSectionId) || null,
+    [sortedSections, selectedSectionId]
+  );
+
+  const { scheduledSectionSubjectKeys, scheduledSubjectIds, guestInstructorGroups } = useMemo(() => {
+    const secSubjKeys = new Set<string>();
+    const subjIds = new Set<string>();
+    const guestMap = new Map<
+      string,
+      {
+        guestName: string;
+        itemsMap: Map<
+          string,
+          {
+            key: string;
+            sectionId: string;
+            subjectId: string;
+            section?: Section;
+            subject?: Subject;
+            plottedMinutes: number;
+            slotCount: number;
+            roomNumber?: string | null;
+          }
+        >;
+      }
+    >();
+
+    const entries = scheduleEntries || [];
+    const slots = timeSlots || [];
+    const overrides = timeSlotOverrides || [];
+    const secs = sections || [];
+
+    for (const entry of entries) {
+      const guestName = entry.guest_instructor_name?.trim() || "";
+      if (entry.teacher_id || guestName) {
+        secSubjKeys.add(`${entry.section_id}__${entry.subject_id}`);
+        subjIds.add(entry.subject_id);
+      }
+
+      if (!entry.teacher_id && guestName) {
+        let group = guestMap.get(guestName);
+        if (!group) {
+          group = { guestName, itemsMap: new Map() };
+          guestMap.set(guestName, group);
+        }
+        const itemKey = `${entry.section_id}__${entry.subject_id}`;
+        const dur = resolveScheduleEntryTime(entry, slots, overrides, secs).duration_minutes;
+        const resolvedSec = secs.find((s) => s.id === entry.section_id) || entry.section;
+        const resolvedRoom =
+          entry.room?.room_number || resolvedSec?.room?.room_number || null;
+        const existingItem = group.itemsMap.get(itemKey);
+        if (existingItem) {
+          existingItem.plottedMinutes += dur;
+          existingItem.slotCount += 1;
+        } else {
+          group.itemsMap.set(itemKey, {
+            key: itemKey,
+            sectionId: entry.section_id,
+            subjectId: entry.subject_id,
+            section: resolvedSec,
+            subject: entry.subject,
+            plottedMinutes: dur,
+            slotCount: 1,
+            roomNumber: resolvedRoom,
+          });
+        }
+      }
+    }
+
+    const groups = Array.from(guestMap.values())
+      .map((g) => {
+        const items = Array.from(g.itemsMap.values()).sort((a, b) => {
+          const gA = a.section?.grade_level ?? a.subject?.grade_level ?? 99;
+          const gB = b.section?.grade_level ?? b.subject?.grade_level ?? 99;
+          if (gA !== gB) return gA - gB;
+          const sA = a.section?.section_name || "";
+          const sB = b.section?.section_name || "";
+          if (sA !== sB) return sA.localeCompare(sB);
+          return (a.subject?.subject_code || "").localeCompare(b.subject?.subject_code || "");
+        });
+        const totalTeachingMinutes = items.reduce((sum, item) => sum + item.plottedMinutes, 0);
+        return {
+          guestName: g.guestName,
+          items,
+          totalTeachingMinutes,
+        };
+      })
+      .sort((a, b) => a.guestName.localeCompare(b.guestName));
+
+    return {
+      scheduledSectionSubjectKeys: secSubjKeys,
+      scheduledSubjectIds: subjIds,
+      guestInstructorGroups: groups,
+    };
+  }, [scheduleEntries, timeSlots, timeSlotOverrides, sections]);
+
+  const unassignedLoads = useMemo(() => {
+    return loads
+      .filter(
+        (l) => !l.teacher_id && !scheduledSectionSubjectKeys.has(`${l.section_id}__${l.subject_id}`)
+      )
+      .sort((a, b) => {
+        const gA = a.section?.grade_level ?? a.subject?.grade_level ?? 99;
+        const gB = b.section?.grade_level ?? b.subject?.grade_level ?? 99;
+        if (gA !== gB) return gA - gB;
+        const sA = a.section?.section_name || "";
+        const sB = b.section?.section_name || "";
+        if (sA !== sB) return sA.localeCompare(sB);
+        return (a.subject?.subject_code || "").localeCompare(b.subject?.subject_code || "");
+      });
+  }, [loads, scheduledSectionSubjectKeys]);
+
+  // Term subjects not yet loaded to any section and not already plotted on the Schedule Grid
+  const unloadedTermSubjects = useMemo(() => {
+    const loadedSubjectIds = new Set(loads.map((l) => l.subject_id));
+    return subjects
+      .filter((sub) => !loadedSubjectIds.has(sub.id) && !scheduledSubjectIds.has(sub.id))
+      .sort((a, b) => {
+        if (a.grade_level !== b.grade_level) return a.grade_level - b.grade_level;
+        return a.subject_code.localeCompare(b.subject_code);
+      });
+  }, [subjects, loads, scheduledSubjectIds]);
+
+  const filteredGuestGroups = useMemo(() => {
+    if (selectedDepartment !== "All" && selectedDepartment !== "__GUEST__") return [];
+    if (showIncompleteOnly && incompleteLoadsCount > 0) return [];
+
+    return guestInstructorGroups
+      .map((g) => {
+        const filteredItems =
+          selectedSectionId === "all"
+            ? g.items
+            : g.items.filter((item) => item.sectionId === selectedSectionId);
+        return {
+          ...g,
+          items: filteredItems,
+          totalTeachingMinutes: filteredItems.reduce((sum, i) => sum + i.plottedMinutes, 0),
+        };
+      })
+      .filter((g) => {
+        if (g.items.length === 0) return false;
+        if (searchQuery.trim()) {
+          const query = searchQuery.toLowerCase();
+          if (
+            g.guestName.toLowerCase().includes(query) ||
+            "guest".includes(query) ||
+            "volunteer".includes(query)
+          ) {
+            return true;
+          }
+          return g.items.some((item) => {
+            const code = (item.subject?.subject_code || "").toLowerCase();
+            const name = (item.subject?.subject_name || "").toLowerCase();
+            const sec = `grade ${item.section?.grade_level || ""} ${item.section?.section_name || ""}`.toLowerCase();
+            return code.includes(query) || name.includes(query) || sec.includes(query);
+          });
+        }
+        return true;
+      });
+  }, [
+    guestInstructorGroups,
+    selectedDepartment,
+    showIncompleteOnly,
+    incompleteLoadsCount,
+    selectedSectionId,
+    searchQuery,
+  ]);
+
+  const filteredUnassignedLoads = useMemo(() => {
+    return unassignedLoads.filter((load) => {
+      if (selectedSectionId !== "all" && load.section_id !== selectedSectionId) {
+        return false;
+      }
+      if (showIncompleteOnly && incompleteLoadsCount > 0) {
+        const cov = coverageByLoadId.get(load.id);
+        if (!cov?.isIncomplete) return false;
+      }
+      if (searchQuery.trim()) {
+        const query = searchQuery.toLowerCase();
+        const code = (load.subject?.subject_code || "").toLowerCase();
+        const name = (load.subject?.subject_name || "").toLowerCase();
+        const sec = `grade ${load.section?.grade_level || ""} ${load.section?.section_name || ""}`.toLowerCase();
+        return (
+          "unassigned".includes(query) ||
+          code.includes(query) ||
+          name.includes(query) ||
+          sec.includes(query)
+        );
+      }
+      return true;
+    });
+  }, [
+    unassignedLoads,
+    selectedSectionId,
+    showIncompleteOnly,
+    incompleteLoadsCount,
+    coverageByLoadId,
+    searchQuery,
+  ]);
+
+  const filteredUnloadedTermSubjects = useMemo(() => {
+    return unloadedTermSubjects.filter((sub) => {
+      if (selectedSectionObj && sub.grade_level !== selectedSectionObj.grade_level) {
+        return false;
+      }
+      if (searchQuery.trim()) {
+        const query = searchQuery.toLowerCase();
+        return (
+          "unassigned".includes(query) ||
+          sub.subject_code.toLowerCase().includes(query) ||
+          sub.subject_name.toLowerCase().includes(query) ||
+          `grade ${sub.grade_level}`.includes(query)
+        );
+      }
+      return true;
+    });
+  }, [unloadedTermSubjects, selectedSectionObj, searchQuery]);
+
+  const showUnassignedGroup =
+    (selectedDepartment === "All" || selectedDepartment === "__UNASSIGNED__") &&
+    (filteredUnassignedLoads.length > 0 || filteredUnloadedTermSubjects.length > 0);
+
+  const unassignedTotalMinutes = useMemo(() => {
+    const loadMins = filteredUnassignedLoads.reduce((sum, l) => {
+      const cov = coverageByLoadId.get(l.id);
+      return sum + (cov?.targetMinutes || l.target_minutes_weekly || l.teaching_minutes_weekly || 0);
+    }, 0);
+    const subjMins = filteredUnloadedTermSubjects.reduce(
+      (sum, s) => sum + (s.minutes_per_week || 0),
+      0
+    );
+    return loadMins + subjMins;
+  }, [filteredUnassignedLoads, filteredUnloadedTermSubjects, coverageByLoadId]);
 
   const departments = useMemo(() => {
     const set = new Set<string>();
@@ -391,22 +679,49 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
   }, [teachers]);
 
   const filteredSummaries = useMemo(() => {
-    return summaries.filter((s) => {
-      if (selectedDepartment !== "All" && s.department !== selectedDepartment) return false;
-      if (showIncompleteOnly && incompleteLoadsCount > 0 && !incompleteTeacherIds.has(s.teacher_id)) {
-        return false;
-      }
-      if (searchQuery.trim()) {
-        const query = searchQuery.toLowerCase();
-        return (
-          s.full_name.toLowerCase().includes(query) ||
-          s.email.toLowerCase().includes(query) ||
-          s.department.toLowerCase().includes(query)
-        );
-      }
-      return true;
-    });
-  }, [summaries, selectedDepartment, showIncompleteOnly, incompleteLoadsCount, incompleteTeacherIds, searchQuery]);
+    if (selectedDepartment === "__UNASSIGNED__") return [];
+
+    return summaries
+      .map((s) => {
+        if (selectedSectionId === "all") return s;
+        const sectionLoads = s.loads.filter((l) => l.section_id === selectedSectionId);
+        return {
+          ...s,
+          loads: sectionLoads,
+        };
+      })
+      .filter((s) => {
+        if (selectedSectionId !== "all" && s.loads.length === 0) return false;
+        if (selectedDepartment !== "All" && s.department !== selectedDepartment) return false;
+        if (showIncompleteOnly && incompleteLoadsCount > 0 && !incompleteTeacherIds.has(s.teacher_id)) {
+          return false;
+        }
+        if (searchQuery.trim()) {
+          const query = searchQuery.toLowerCase();
+          const profileMatch =
+            s.full_name.toLowerCase().includes(query) ||
+            s.email.toLowerCase().includes(query) ||
+            s.department.toLowerCase().includes(query);
+          if (profileMatch) return true;
+
+          return s.loads.some((load) => {
+            const code = (load.subject?.subject_code || "").toLowerCase();
+            const name = (load.subject?.subject_name || "").toLowerCase();
+            const sec = `grade ${load.section?.grade_level || ""} ${load.section?.section_name || ""}`.toLowerCase();
+            return code.includes(query) || name.includes(query) || sec.includes(query);
+          });
+        }
+        return true;
+      });
+  }, [
+    summaries,
+    selectedSectionId,
+    selectedDepartment,
+    showIncompleteOnly,
+    incompleteLoadsCount,
+    incompleteTeacherIds,
+    searchQuery,
+  ]);
 
   // Overall statistics
   const stats = useMemo(() => {
@@ -442,6 +757,52 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Sub-view Switcher + 1. Magna Carta Compliance Metrics Row */}
+      <div className="print:hidden flex flex-wrap items-center justify-between gap-3">
+        <div
+          className="inline-flex items-center gap-1 p-1 rounded-xl bg-white border border-sand-200 shadow-2xs"
+          role="tablist"
+          aria-label="Faculty Loading view mode"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={facultyViewMode === "table"}
+            onClick={() => setFacultyViewMode("table")}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+              facultyViewMode === "table"
+                ? "bg-[#0F3D2E] text-white"
+                : "text-sand-700 hover:text-cyprus-900"
+            }`}
+          >
+            <Users className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Detailed Faculty Loads</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={facultyViewMode === "report"}
+            onClick={() => setFacultyViewMode("report")}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+              facultyViewMode === "report"
+                ? "bg-[#0F3D2E] text-white"
+                : "text-sand-700 hover:text-cyprus-900"
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Teaching Minutes Report</span>
+          </button>
+        </div>
+      </div>
+
+      {facultyViewMode === "report" ? (
+        <TeachingMinutesReport
+          summaries={summaries}
+          activeTerm={currentTerm}
+          schoolSettings={schoolSettings}
+        />
+      ) : (
+        <>
       {/* 1. Magna Carta Compliance Metrics Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-sand-200 rounded-2xl p-5 shadow-xs flex items-center gap-4 transition-colors">
@@ -507,7 +868,9 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
               {loads.length}
             </div>
             <div className="text-[11px] text-sand-600">
-              Active assignments
+              {unassignedLoads.length + unloadedTermSubjects.length > 0
+                ? `${loads.length - unassignedLoads.length} assigned • ${unassignedLoads.length + unloadedTermSubjects.length} unassigned`
+                : "Active assignments"}
             </div>
           </div>
         </div>
@@ -515,21 +878,40 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
 
       {/* 2. Filter & Controls Bar */}
       <div className="bg-white p-4 sm:p-5 rounded-2xl border border-sand-200 shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 transition-colors">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1">
-          <div className="relative flex-1">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1 flex-wrap">
+          <div className="relative flex-1 min-w-[200px]">
             <Search className="w-4 h-4 text-sand-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search faculty name or department..."
+              placeholder="Search faculty, subject, section, or dept..."
               className="w-full pl-9 pr-3 py-2 rounded-xl border border-sand-300 bg-sand-50 text-xs sm:text-sm text-cyprus-900 placeholder:text-sand-400 focus-visible:ring-2 focus-visible:ring-crimson-600"
             />
           </div>
 
           <div className="flex items-center gap-2">
+            <label htmlFor="section-load-filter" className="text-xs font-semibold text-sand-700 shrink-0">
+              Section:
+            </label>
+            <select
+              id="section-load-filter"
+              value={selectedSectionId}
+              onChange={(e) => setSelectedSectionId(e.target.value)}
+              className="py-2 px-3 rounded-xl border border-sand-300 bg-sand-50 text-xs text-cyprus-900 focus-visible:ring-2 focus-visible:ring-crimson-600 cursor-pointer"
+            >
+              <option value="all">All Sections</option>
+              {sortedSections.map((sec) => (
+                <option key={sec.id} value={sec.id}>
+                  Grade {sec.grade_level} - {sec.section_name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2">
             <label htmlFor="dept-filter" className="text-xs font-semibold text-sand-700 shrink-0">
-              Department:
+              Group / Dept:
             </label>
             <select
               id="dept-filter"
@@ -537,11 +919,22 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
               onChange={(e) => setSelectedDepartment(e.target.value)}
               className="py-2 px-3 rounded-xl border border-sand-300 bg-sand-50 text-xs text-cyprus-900 focus-visible:ring-2 focus-visible:ring-crimson-600 cursor-pointer"
             >
-              {departments.map((dept) => (
-                <option key={dept} value={dept}>
-                  {dept}
+              <option value="All">All (Faculty &amp; Unassigned)</option>
+              <option value="__UNASSIGNED__">
+                Unassigned Group Only ({unassignedLoads.length + unloadedTermSubjects.length})
+              </option>
+              {guestInstructorGroups.length > 0 && (
+                <option value="__GUEST__">
+                  Guest / Volunteer Instructors ({guestInstructorGroups.length})
                 </option>
-              ))}
+              )}
+              {departments
+                .filter((d) => d !== "All")
+                .map((dept) => (
+                  <option key={dept} value={dept}>
+                    {dept}
+                  </option>
+                ))}
             </select>
           </div>
         </div>
@@ -586,7 +979,12 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
 
               <button
                 type="button"
-                onClick={() => onOpenAssignLoad()}
+                onClick={() =>
+                  onOpenAssignLoad(
+                    undefined,
+                    selectedSectionId !== "all" ? { sectionId: selectedSectionId } : undefined
+                  )
+                }
                 className="px-4 py-2.5 rounded-xl bg-[#0F3D2E] hover:bg-[#0A2E22] text-white text-xs font-semibold shadow-xs flex items-center justify-center gap-2 cursor-pointer transition-colors shrink-0 whitespace-nowrap"
               >
                 <PlusCircle className="w-4 h-4 shrink-0" />
@@ -674,14 +1072,14 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
         </div>
       )}
 
-      {/* 3. Detailed Faculty Loads Table */}
+      {/* 3. Detailed Faculty Loads Table (with Unassigned Group at top) */}
       <div className="bg-white rounded-2xl border border-sand-200 shadow-xs overflow-hidden transition-colors">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs sm:text-sm">
             <thead>
               <tr className="bg-sand-50 border-b border-sand-200 text-sand-600 uppercase text-[11px] font-semibold tracking-wider">
                 <th className="py-3 px-4">Faculty Member</th>
-                <th className="py-3 px-4">Assigned Loads & Sections</th>
+                <th className="py-3 px-4">Assigned Loads &amp; Sections</th>
                 <th className="py-3 px-4">Teaching Minutes</th>
                 <th className="py-3 px-4">Ancillary Load</th>
                 <th className="py-3 px-4">Magna Carta Status</th>
@@ -689,6 +1087,350 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-sand-100">
+              {/* Unassigned Group Row */}
+              {showUnassignedGroup && (
+                <tr className="bg-amber-50/45 hover:bg-amber-50/70 transition-colors">
+                  <td className="py-3.5 px-4 align-top">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold">
+                        <UserPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>Unassigned</span>
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-amber-900/80 font-medium mt-1">
+                      {filteredUnassignedLoads.length + filteredUnloadedTermSubjects.length} pending{" "}
+                      {filteredUnassignedLoads.length + filteredUnloadedTermSubjects.length === 1
+                        ? "subject"
+                        : "subjects"}
+                    </div>
+                    <div className="text-[11px] text-sand-600 mt-0.5">
+                      {selectedSectionObj
+                        ? `Filtered: Grade ${selectedSectionObj.grade_level} - ${selectedSectionObj.section_name}`
+                        : "Term subjects without assigned faculty"}
+                    </div>
+                  </td>
+
+                  <td className="py-3.5 px-4 align-top">
+                    <div className="space-y-2">
+                      {/* Existing unassigned DB loads */}
+                      {filteredUnassignedLoads.map((load) => {
+                        const coverage = coverageByLoadId.get(load.id);
+                        const isIncomplete = Boolean(coverage?.isIncomplete);
+                        const plottedSlots = coverage?.plottedSlots ?? load.plotted_slot_count ?? 0;
+                        const sectionPlotted = coverage?.sectionSubjectPlottedMinutes ?? 0;
+                        const targetMins =
+                          coverage?.targetMinutes ||
+                          load.target_minutes_weekly ||
+                          load.teaching_minutes_weekly;
+
+                        return (
+                          <div
+                            key={load.id}
+                            className={`p-2.5 rounded-lg border text-xs space-y-1.5 ${
+                              isIncomplete
+                                ? "bg-[#FDFBF7] border-amber-300"
+                                : "bg-[#F6FAF8] border-[#B8CEC5]"
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <span className="font-semibold text-cyprus-900">
+                                  {load.subject?.subject_code}: {load.subject?.subject_name}
+                                </span>
+                                <span className="block text-[11px] text-sand-600">
+                                  {(() => {
+                                    const activeMins =
+                                      plottedSlots > 0
+                                        ? coverage?.plottedMinutes || 0
+                                        : sectionPlotted > 0
+                                          ? sectionPlotted
+                                          : targetMins;
+                                    return (
+                                      <>
+                                        Grade {load.section?.grade_level} - {load.section?.section_name} (
+                                        {activeMins} mins/wk • {formatCompactHours(activeMins)}
+                                        {load.session_minutes ? ` • ${load.session_minutes}m/sess` : ""}
+                                        {sectionPlotted > 0
+                                          ? ` • ${sectionPlotted}m plotted`
+                                          : ` • ${plottedSlots} slots`}
+                                        {(load.room?.room_number || load.section?.room?.room_number)
+                                          ? ` • ${load.room?.room_number || load.section?.room?.room_number}`
+                                          : ""}
+                                        )
+                                      </>
+                                    );
+                                  })()}
+                                </span>
+                              </div>
+                              {isPrivileged && (
+                                <div className="flex items-center gap-1 ml-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => onEditLoad(load)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#0F3D2E] hover:bg-[#0A2E22] text-white text-[11px] font-semibold cursor-pointer transition-colors"
+                                    title="Assign faculty member or change section"
+                                  >
+                                    <UserPlus className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                    <span>Assign Teacher</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRequestDeleteLoad(load)}
+                                    className="p-1 text-sand-400 hover:text-crimson-600 rounded-md cursor-pointer"
+                                    title="Remove unassigned load"
+                                    aria-label={`Remove load ${load.subject?.subject_code}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            {coverage && isIncomplete && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-amber-200/80">
+                                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#9E1B32]">
+                                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  <span>
+                                    Not yet plotted on Schedule Grid • Lacks{" "}
+                                    {formatHoursAndMinutes(coverage.lackingMinutes)}
+                                  </span>
+                                </span>
+
+                                {isPrivileged && onScheduleLoad && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onScheduleLoad(load)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFFFFF] border border-[#F3B8C2] hover:bg-[#9E1B32] text-[#9E1B32] hover:text-white text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
+                                  >
+                                    <CalendarPlus className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                    <span>Plot Slot</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+
+                      {/* Term subjects not yet linked to any section load */}
+                      {filteredUnloadedTermSubjects.map((sub) => {
+                        const chosenSectionId =
+                          sectionChoiceBySubjectId[sub.id] ||
+                          (selectedSectionObj ? selectedSectionObj.id : "") ||
+                          pickDefaultSectionIdForSubject(sub, sortedSections);
+                        const sameGradeSections = sortedSections.filter(
+                          (sec) => sec.grade_level === sub.grade_level
+                        );
+                        const otherGradeSections = sortedSections.filter(
+                          (sec) => sec.grade_level !== sub.grade_level
+                        );
+
+                        return (
+                          <div
+                            key={`unloaded_${sub.id}`}
+                            className="p-2.5 rounded-lg border border-dashed border-amber-400 bg-white text-xs space-y-2"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-semibold text-cyprus-900">
+                                    {sub.subject_code}: {sub.subject_name}
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">
+                                    Grade {sub.grade_level}
+                                    {sub.track_strand ? ` • ${sub.track_strand}` : ""}
+                                  </span>
+                                </div>
+                                <span className="block text-[11px] text-sand-600 mt-0.5">
+                                  Not yet added to any section • {sub.minutes_per_week} mins/wk
+                                </span>
+                              </div>
+                            </div>
+
+                            {isPrivileged && (
+                              <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-sand-200/80">
+                                <label
+                                  htmlFor={`unloaded-sec-${sub.id}`}
+                                  className="text-[11px] font-semibold text-sand-700 shrink-0"
+                                >
+                                  Section:
+                                </label>
+                                <select
+                                  id={`unloaded-sec-${sub.id}`}
+                                  value={chosenSectionId}
+                                  onChange={(e) =>
+                                    setSectionChoiceBySubjectId((prev) => ({
+                                      ...prev,
+                                      [sub.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="flex-1 min-w-[160px] py-1 px-2 rounded-lg border border-sand-300 bg-sand-50 text-[11px] text-cyprus-900 cursor-pointer"
+                                >
+                                  {sameGradeSections.length > 0 && (
+                                    <optgroup label={`Grade ${sub.grade_level} Sections`}>
+                                      {sameGradeSections.map((sec) => (
+                                        <option key={sec.id} value={sec.id}>
+                                          Grade {sec.grade_level} - {sec.section_name}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                  {otherGradeSections.length > 0 && (
+                                    <optgroup label="Other Grade Levels">
+                                      {otherGradeSections.map((sec) => (
+                                        <option key={sec.id} value={sec.id}>
+                                          Grade {sec.grade_level} - {sec.section_name}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenAssignLoad("", {
+                                      subjectId: sub.id,
+                                      sectionId: chosenSectionId || undefined,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0F3D2E] hover:bg-[#0A2E22] text-white text-[11px] font-semibold cursor-pointer transition-colors shrink-0"
+                                >
+                                  <UserPlus className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                  <span>Assign to Section</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </td>
+
+                  <td className="py-3.5 px-4 align-top">
+                    <div className="font-bold text-amber-900">
+                      {unassignedTotalMinutes.toLocaleString()} mins
+                    </div>
+                    <div className="text-xs text-sand-600">
+                      ~{Math.round(unassignedTotalMinutes / 60)} hrs / week
+                    </div>
+                  </td>
+
+                  <td className="py-3.5 px-4 align-top">
+                    <span className="text-xs text-sand-500 italic">Pending teacher</span>
+                  </td>
+
+                  <td className="py-3.5 px-4 align-top">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-900 border border-amber-300">
+                      <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Unassigned</span>
+                    </span>
+                  </td>
+
+                  {isPrivileged && (
+                    <td className="py-3.5 px-4 align-top text-right">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenAssignLoad(
+                            "",
+                            selectedSectionId !== "all"
+                              ? { sectionId: selectedSectionId }
+                              : undefined
+                          )
+                        }
+                        className="p-1.5 rounded-lg border border-amber-300 bg-white text-amber-900 hover:bg-amber-100 cursor-pointer text-xs font-medium whitespace-nowrap"
+                      >
+                        + Add Unassigned
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              )}
+
+              {!showUnassignedGroup &&
+                filteredSummaries.length === 0 &&
+                filteredGuestGroups.length === 0 && (
+                <tr>
+                  <td
+                    colSpan={isPrivileged ? 6 : 5}
+                    className="py-10 px-4 text-center text-xs text-sand-600"
+                  >
+                    No faculty or unassigned subject loads match your current section or search filter.
+                  </td>
+                </tr>
+              )}
+
+              {/* Guest / Volunteer Instructors (from Schedule Grid) */}
+              {filteredGuestGroups.map((guestGroup) => (
+                <tr
+                  key={`guest_${guestGroup.guestName}`}
+                  className="bg-teal-50/35 hover:bg-teal-50/60 transition-colors"
+                >
+                  <td className="py-3.5 px-4 align-top">
+                    <div className="font-semibold text-cyprus-900">
+                      {guestGroup.guestName}
+                    </div>
+                    <div className="mt-1">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-teal-100 border border-teal-300 text-teal-900 text-[10px] font-bold">
+                        Guest / Volunteer Instructor
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-sand-500 mt-1">
+                      Plotted on Schedule Grid ({guestGroup.items.length}{" "}
+                      {guestGroup.items.length === 1 ? "class" : "classes"})
+                    </div>
+                  </td>
+
+                  <td className="py-3.5 px-4 align-top">
+                    <div className="space-y-2">
+                      {guestGroup.items.map((item) => (
+                        <div
+                          key={item.key}
+                          className="p-2.5 rounded-lg border bg-white/90 border-teal-200 text-xs"
+                        >
+                          <span className="font-semibold text-cyprus-900">
+                            {item.subject?.subject_code || "SUBJ"}:{" "}
+                            {item.subject?.subject_name || "Subject"}
+                          </span>
+                          <span className="block text-[11px] text-sand-600">
+                            Grade {item.section?.grade_level} - {item.section?.section_name} (
+                            {item.plottedMinutes} mins/wk • {formatCompactHours(item.plottedMinutes)} •{" "}
+                            {item.slotCount} {item.slotCount === 1 ? "slot" : "slots"}
+                            {item.roomNumber ? ` • ${item.roomNumber}` : ""})
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </td>
+
+                  <td className="py-3.5 px-4 align-top">
+                    <div className="font-bold text-cyprus-900">
+                      {guestGroup.totalTeachingMinutes} mins
+                    </div>
+                    <div className="text-xs text-sand-500">
+                      {formatCompactHours(guestGroup.totalTeachingMinutes)} / week
+                    </div>
+                  </td>
+
+                  <td className="py-3.5 px-4 align-top">
+                    <span className="text-xs text-sand-500">Guest Schedule</span>
+                  </td>
+
+                  <td className="py-3.5 px-4 align-top">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-teal-50 text-teal-800 border border-teal-200">
+                      <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Scheduled</span>
+                    </span>
+                  </td>
+
+                  {isPrivileged && (
+                    <td className="py-3.5 px-4 align-top text-right">
+                      <span className="text-[11px] text-sand-500 italic">Via Schedule Grid</span>
+                    </td>
+                  )}
+                </tr>
+              ))}
+
               {filteredSummaries.map((summary) => (
                 <tr
                   key={summary.teacher_id}
@@ -733,17 +1475,36 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
                                     {load.subject?.subject_code}: {load.subject?.subject_name}
                                   </span>
                                   <span className="block text-[11px] text-sand-600">
-                                    Grade {load.section?.grade_level} - {load.section?.section_name} (
-                                    {coverage?.targetMinutes ||
-                                      load.target_minutes_weekly ||
-                                      load.teaching_minutes_weekly}{" "}
-                                    mins/wk
-                                    {load.session_minutes ? ` • ${load.session_minutes}m/sess` : ""}
-                                    {` • ${plottedSlots} ${plottedSlots === 1 ? "slot" : "slots"}`}
-                                    {(load.room?.room_number || load.section?.room?.room_number)
-                                      ? ` • ${load.room?.room_number || load.section?.room?.room_number}`
-                                      : ""}
-                                    )
+                                    {(() => {
+                                      const targetMins =
+                                        coverage?.targetMinutes ||
+                                        load.target_minutes_weekly ||
+                                        load.teaching_minutes_weekly;
+                                      const activeMins =
+                                        plottedSlots > 0
+                                          ? coverage?.plottedMinutes ?? load.teaching_minutes_weekly
+                                          : targetMins;
+                                      return (
+                                        <>
+                                          Grade {load.section?.grade_level} - {load.section?.section_name} (
+                                          {activeMins} mins/wk • {formatCompactHours(activeMins)}
+                                          {plottedSlots > 0 && targetMins !== activeMins
+                                            ? ` / ${targetMins}m target`
+                                            : ""}
+                                          {load.session_minutes ? ` • ${load.session_minutes}m/sess` : ""}
+                                          {` • ${plottedSlots} ${plottedSlots === 1 ? "slot" : "slots"}`}
+                                          {(load.room?.room_number || load.section?.room?.room_number)
+                                            ? ` • ${load.room?.room_number || load.section?.room?.room_number}`
+                                            : ""}
+                                          )
+                                          {load.ancillary_minutes_weekly > 0 && (
+                                            <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                                              +{load.ancillary_minutes_weekly}m ancillary
+                                            </span>
+                                          )}
+                                        </>
+                                      );
+                                    })()}
                                   </span>
                                 </div>
                                 {isPrivileged && (
@@ -829,9 +1590,24 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
                     <div className="text-xs font-semibold text-cyprus-900">
                       {summary.total_ancillary_minutes} mins / week
                     </div>
-                    <div className="text-[11px] text-sand-600 max-w-[200px] truncate">
-                      {summary.loads.find((l) => l.ancillary_description)?.ancillary_description || "Standard prep & checking"}
+                    <div className="text-[11px] text-sand-500">
+                      ~{(summary.total_ancillary_minutes / 60).toFixed(1).replace(/\.0$/, "")} hrs / week
                     </div>
+                    {(() => {
+                      const descText =
+                        Array.from(
+                          new Set(
+                            summary.loads
+                              .map((l) => l.ancillary_description?.trim())
+                              .filter((v): v is string => Boolean(v))
+                          )
+                        ).join(" • ") || "Standard prep & checking";
+                      return (
+                        <div className="text-[11px] text-sand-600 max-w-[220px] truncate mt-0.5" title={descText}>
+                          {descText}
+                        </div>
+                      );
+                    })()}
                   </td>
 
                   {/* Magna Carta Compliance Badge */}
@@ -854,7 +1630,14 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
                     <td className="py-3.5 px-4 align-top text-right">
                       <button
                         type="button"
-                        onClick={() => onOpenAssignLoad(summary.teacher_id)}
+                        onClick={() =>
+                          onOpenAssignLoad(
+                            summary.teacher_id,
+                            selectedSectionId !== "all"
+                              ? { sectionId: selectedSectionId }
+                              : undefined
+                          )
+                        }
                         className="p-1.5 rounded-lg border border-sand-300 text-sand-700 hover:bg-sand-100 cursor-pointer text-xs font-medium whitespace-nowrap"
                       >
                         + Add Load
@@ -867,6 +1650,8 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
           </table>
         </div>
       </div>
+        </>
+      )}
 
       {/* Populate from Term Modal */}
       {isCopyModalOpen && (

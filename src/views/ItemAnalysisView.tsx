@@ -13,6 +13,7 @@ import type {
   Section,
   AcademicTerm,
   Profile,
+  SchoolSettings,
 } from"../types";
 import { PageHeader } from"../components/common/PageHeader";
 import { AssessmentCard } from"../components/assessment/AssessmentCard";
@@ -47,6 +48,7 @@ export const ItemAnalysisView: React.FC = () => {
   const [sections, setSections] = useState<Section[]>([]);
   const [activeTerm, setActiveTerm] = useState<AcademicTerm | null>(null);
   const [principal, setPrincipal] = useState<Profile | null>(null);
+  const [schoolSettings, setSchoolSettings] = useState<SchoolSettings | null>(null);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -71,7 +73,7 @@ export const ItemAnalysisView: React.FC = () => {
         sectionsQuery = sectionsQuery.eq("term_id", termData.id);
       }
 
-      const [subjectsRes, sectionsRes, principalRes] = await Promise.all([
+      const [subjectsRes, sectionsRes, principalRes, settingsRes] = await Promise.all([
         supabase.from("subjects_catalog").select("*").order("subject_name"),
         sectionsQuery,
         supabase
@@ -80,11 +82,13 @@ export const ItemAnalysisView: React.FC = () => {
           .in("role", ["Super Admin","School Head"])
           .limit(1)
           .single(),
+        supabase.from("school_settings").select("*").limit(1).maybeSingle(),
       ]);
 
       if (subjectsRes.data) setSubjects(subjectsRes.data);
       if (sectionsRes.data) setSections(sectionsRes.data);
       if (principalRes.data) setPrincipal(principalRes.data);
+      if (settingsRes.data) setSchoolSettings(settingsRes.data as SchoolSettings);
 
       // 3. Fetch assessments
       const assessmentList = await fetchAssessments(termData?.id);
@@ -157,9 +161,13 @@ export const ItemAnalysisView: React.FC = () => {
       if (selectedPeriod !=="All" && a.grading_period !== selectedPeriod) {
         return false;
       }
-      // Type filter
-      if (selectedType !=="All" && a.assessment_type !== selectedType) {
-        return false;
+      // Type filter (match both Term Exam and any legacy Quarterly Exam rows)
+      if (selectedType !== "All") {
+        const normalizedType =
+          a.assessment_type === ("Quarterly Exam" as string) ? "Term Exam" : a.assessment_type;
+        if (normalizedType !== selectedType) {
+          return false;
+        }
       }
       // Search query
       if (searchQuery.trim()) {
@@ -175,76 +183,90 @@ export const ItemAnalysisView: React.FC = () => {
   }, [assessments, selectedPeriod, selectedType, searchQuery]);
 
   return (
-    <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6">
-      <PageHeader
-        title="Item Analysis"
-        onRefresh={loadData}
-        isRefreshing={isLoading}
-        primaryAction={{
-          label:"Import Assessment",
-          icon: <UploadCloud className="w-4 h-4" />,
-          onClick: () => setIsImportModalOpen(true),
-        }}
-      />
-
-      {/* Sub-Navigation Tabs */}
-      <div className="flex items-center gap-1 p-1 bg-[#FFFFFF] border border-[#E3DDD1] rounded-xl w-fit overflow-x-auto">
-        <button
-          type="button"
-          onClick={() => setActiveTab("hub")}
-          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-            activeTab ==="hub"
-              ?"bg-[#E6EFEA] text-[#0F3D2E]"
-              :"text-[#5C6660] hover:text-[#1C2420]"
-          }`}
-        >
-          <Layers className="w-4 h-4" />
-          <span>Assessments ({assessments.length})</span>
-        </button>
-
-        {selectedAssessment && (
-          <>
-            <button
-              type="button"
-              onClick={() => setActiveTab("analytics")}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                activeTab ==="analytics"
-                  ?"bg-[#E6EFEA] text-[#0F3D2E]"
-                  :"text-[#5C6660] hover:text-[#1C2420]"
-              }`}
-            >
-              <BarChart3 className="w-4 h-4" />
-              <span>MPS & Charts</span>
-            </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab("table")}
-                className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                  activeTab === "table"
-                    ? "bg-[#E6EFEA] text-[#0F3D2E]"
-                    : "text-[#5C6660] hover:text-[#1C2420]"
-                }`}
-              >
-                <Table className="w-4 h-4" />
-                <span>Item Table ({selectedItems.length})</span>
-              </button>
-
+    <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6 print:p-0 print:max-w-none print:space-y-0">
+      <div className="print:hidden space-y-6">
+        <PageHeader
+          title="Item Analysis"
+          onRefresh={loadData}
+          isRefreshing={isLoading}
+          extraActions={
+            selectedAssessment && activeTab !== "print" ? (
               <button
                 type="button"
                 onClick={() => setActiveTab("print")}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#FFFFFF] border border-[#E3DDD1] text-[#1C2420] hover:bg-[#FAF8F5] text-sm font-medium whitespace-nowrap transition-colors cursor-pointer"
+              >
+                <Printer className="w-4 h-4 text-[#9E1B32]" />
+                <span>Print Report</span>
+              </button>
+            ) : undefined
+          }
+          primaryAction={{
+            label:"Import Assessment",
+            icon: <UploadCloud className="w-4 h-4" />,
+            onClick: () => setIsImportModalOpen(true),
+          }}
+        />
+
+        {/* Sub-Navigation Tabs */}
+        <div className="flex items-center gap-1 p-1 bg-[#FFFFFF] border border-[#E3DDD1] rounded-xl w-fit overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setActiveTab("hub")}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+              activeTab ==="hub"
+                ?"bg-[#E6EFEA] text-[#0F3D2E]"
+                :"text-[#5C6660] hover:text-[#1C2420]"
+            }`}
+          >
+            <Layers className="w-4 h-4" />
+            <span>Assessments ({assessments.length})</span>
+          </button>
+
+          {selectedAssessment && (
+            <>
+              <button
+                type="button"
+                onClick={() => setActiveTab("analytics")}
                 className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                  activeTab === "print"
-                    ? "bg-[#E6EFEA] text-[#0F3D2E]"
-                    : "text-[#5C6660] hover:text-[#1C2420]"
+                  activeTab ==="analytics"
+                    ?"bg-[#E6EFEA] text-[#0F3D2E]"
+                    :"text-[#5C6660] hover:text-[#1C2420]"
                 }`}
               >
-                <Printer className="w-4 h-4" />
-                <span>Print DepEd Form</span>
+                <BarChart3 className="w-4 h-4" />
+                <span>MPS & Charts</span>
               </button>
-            </>
-          )}
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("table")}
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                    activeTab === "table"
+                      ? "bg-[#E6EFEA] text-[#0F3D2E]"
+                      : "text-[#5C6660] hover:text-[#1C2420]"
+                  }`}
+                >
+                  <Table className="w-4 h-4" />
+                  <span>Item Table ({selectedItems.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("print")}
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                    activeTab === "print"
+                      ? "bg-[#E6EFEA] text-[#0F3D2E]"
+                      : "text-[#5C6660] hover:text-[#1C2420]"
+                  }`}
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Print DepEd Form</span>
+                </button>
+              </>
+            )}
         </div>
+      </div>
 
       {/* 3. Main Views */}
       {isLoading ? (
@@ -285,10 +307,10 @@ export const ItemAnalysisView: React.FC = () => {
                 className="px-3 py-2 rounded-xl text-xs border border-sand-300 bg-white text-cyprus-900 focus:outline-hidden"
               >
                 <option value="All">All Types</option>
-                <option value="Summative">Summative</option>
-                <option value="Diagnostic">Diagnostic</option>
-                <option value="Quarterly Exam">Quarterly Exam</option>
-                <option value="Formative">Formative</option>
+                <option value="Summative">Summative Test</option>
+                <option value="Diagnostic">Diagnostic Test</option>
+                <option value="Term Exam">Term Exam</option>
+                <option value="Formative">Formative Assessment</option>
               </select>
             </div>
           </div>
@@ -346,6 +368,8 @@ export const ItemAnalysisView: React.FC = () => {
           assessment={selectedAssessment}
           items={selectedItems}
           principal={principal}
+          schoolSettings={schoolSettings}
+          activeTerm={activeTerm}
           onBack={() => setActiveTab("hub")}
         />
       ) : null}

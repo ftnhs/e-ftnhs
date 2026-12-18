@@ -28,8 +28,11 @@ interface AssignLoadModalProps {
   timeSlots?: TimeSlot[];
   timeSlotOverrides?: TimeSlotOverride[];
   preselectedTeacherId?: string;
+  preselectedSubjectId?: string;
+  preselectedSectionId?: string;
   editingLoad?: TeacherSubjectLoad | null;
   onLoadCreated: (newLoad: TeacherSubjectLoad) => void;
+  onLoadsCreated?: (newLoads: TeacherSubjectLoad[]) => void;
   onLoadUpdated?: (
     updatedLoad: TeacherSubjectLoad,
     updatedEntries?: ScheduleEntry[]
@@ -44,6 +47,27 @@ function inferDefaultSessionMinutes(gradeLevel: number, weeklyMinutes: number): 
   return 50;
 }
 
+function pickBestSectionForSubject(subj: Subject | undefined, sections: Section[]): Section | null {
+  if (!sections.length) return null;
+  if (!subj) return sections[0] || null;
+  const sameGrade = sections.filter((s) => s.grade_level === subj.grade_level);
+  if (sameGrade.length === 0) return sections[0] || null;
+  const subTrack = (subj.track_strand || "").toUpperCase();
+  const subCode = (subj.subject_code || "").toUpperCase();
+  const matchedTrack = sameGrade.find((s) => {
+    const secName = s.section_name.toUpperCase();
+    if (subCode.includes("ICT") && secName.includes("ICT")) return true;
+    if (subTrack.includes("HUMSS") && secName.includes("HUMSS")) return true;
+    if (subTrack.includes("TECHPRO") && secName.includes("TECHPRO")) return true;
+    if (subTrack.includes("ICT") && !subTrack.includes("TECHPRO") && secName === "ICT") return true;
+    if (subTrack.includes("ACADEMIC") && (s.track_strand || "").toUpperCase().includes("ACADEMIC")) {
+      return true;
+    }
+    return false;
+  });
+  return matchedTrack || sameGrade[0] || null;
+}
+
 export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
   isOpen,
   onClose,
@@ -56,8 +80,11 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
   timeSlots = [],
   timeSlotOverrides = [],
   preselectedTeacherId,
+  preselectedSubjectId,
+  preselectedSectionId,
   editingLoad = null,
   onLoadCreated,
+  onLoadsCreated,
   onLoadUpdated,
   onRoomCreated,
 }) => {
@@ -66,6 +93,7 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
   const [teacherId, setTeacherId] = useState<string>("");
   const [subjectId, setSubjectId] = useState<string>("");
   const [sectionId, setSectionId] = useState<string>("");
+  const [selectedSectionIds, setSelectedSectionIds] = useState<string[]>([]);
   const [roomId, setRoomId] = useState<string>("");
   const [isCustomRoom, setIsCustomRoom] = useState<boolean>(false);
   const [customRoomNumber, setCustomRoomNumber] = useState<string>("");
@@ -74,6 +102,7 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
   const [sessionMinutes, setSessionMinutes] = useState<number>(60);
   const [hasManualSessionEdit, setHasManualSessionEdit] = useState<boolean>(false);
   const [ancillaryMinutes, setAncillaryMinutes] = useState<number>(0);
+  const [hasManualAncillaryEdit, setHasManualAncillaryEdit] = useState<boolean>(false);
   const [ancillaryDescription, setAncillaryDescription] = useState<string>("");
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -113,9 +142,10 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
     setCustomRoomNumber("");
 
     if (editingLoad) {
-      setTeacherId(editingLoad.teacher_id);
+      setTeacherId(editingLoad.teacher_id || "");
       setSubjectId(editingLoad.subject_id);
       setSectionId(editingLoad.section_id);
+      setSelectedSectionIds([editingLoad.section_id]);
       setTeachingMinutes(
         editingLoad.target_minutes_weekly || editingLoad.teaching_minutes_weekly || 240
       );
@@ -127,6 +157,7 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
       setSessionMinutes(editingLoad.session_minutes || defaultDuration);
       setHasManualSessionEdit(Boolean(editingLoad.session_minutes && editingLoad.session_minutes !== defaultDuration));
       setAncillaryMinutes(editingLoad.ancillary_minutes_weekly || 0);
+      setHasManualAncillaryEdit(Boolean(editingLoad.ancillary_minutes_weekly));
       setAncillaryDescription(editingLoad.ancillary_description || "");
 
       const entrySec =
@@ -140,12 +171,20 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
         Boolean(initialRoomId && initialRoomId !== (entrySec?.room_id || ""))
       );
     } else {
-      const defaultTeacher = preselectedTeacherId || teachers[0]?.id || "";
-      const defaultSubject = subjects[0];
-      const defaultSecObj = sections[0] || null;
+      const defaultTeacher =
+        preselectedTeacherId !== undefined
+          ? preselectedTeacherId
+          : teachers[0]?.id || "";
+      const defaultSubject =
+        (preselectedSubjectId ? subjects.find((s) => s.id === preselectedSubjectId) : undefined) ||
+        subjects[0];
+      const defaultSecObj =
+        (preselectedSectionId ? sections.find((s) => s.id === preselectedSectionId) : undefined) ||
+        pickBestSectionForSubject(defaultSubject, sections);
       setTeacherId(defaultTeacher);
       setSubjectId(defaultSubject?.id || "");
       setSectionId(defaultSecObj?.id || "");
+      setSelectedSectionIds(defaultSecObj?.id ? [defaultSecObj.id] : []);
       setRoomId(defaultSecObj?.room_id || "");
       setHasManualRoomEdit(false);
       setTeachingMinutes(defaultSubject?.minutes_per_week || 240);
@@ -155,10 +194,11 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
       );
       setHasManualSessionEdit(false);
       setAncillaryMinutes(0);
+      setHasManualAncillaryEdit(false);
       setAncillaryDescription("");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, editingLoad, preselectedTeacherId]);
+  }, [isOpen, editingLoad, preselectedTeacherId, preselectedSubjectId, preselectedSectionId]);
 
   // Keep room synced to the chosen section's default room unless admin explicitly selects/types another room
   React.useEffect(() => {
@@ -172,24 +212,69 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
     setSessionMinutes(inferDefaultSessionMinutes(selectedSection.grade_level, teachingMinutes));
   }, [isOpen, hasManualSessionEdit, selectedSection, teachingMinutes]);
 
+  const activeSubject = useMemo(
+    () => selectableSubjects.find((s) => s.id === subjectId) || null,
+    [selectableSubjects, subjectId]
+  );
+
+  const isAdviserHgpAssignment = useMemo(() => {
+    if (!activeSubject || !selectedSection || !teacherId) return false;
+    const isHgp = activeSubject.subject_code.toUpperCase().startsWith("HGP-");
+    return isHgp && selectedSection.adviser_id === teacherId;
+  }, [activeSubject, selectedSection, teacherId]);
+
+  // Auto-credit 240 mins/wk (4 hrs/wk) Class Advisory ancillary load when assigning an adviser to their HGP load
+  React.useEffect(() => {
+    if (!isOpen || hasManualAncillaryEdit || !isAdviserHgpAssignment || !selectedSection) return;
+    if (ancillaryMinutes === 0) {
+      setAncillaryMinutes(240);
+    }
+    if (!ancillaryDescription.trim()) {
+      setAncillaryDescription(
+        `Class Adviser ${selectedSection.grade_level}-${selectedSection.section_name}`
+      );
+    }
+  }, [
+    isOpen,
+    hasManualAncillaryEdit,
+    isAdviserHgpAssignment,
+    selectedSection,
+    ancillaryMinutes,
+    ancillaryDescription,
+  ]);
+
   if (!isOpen) return null;
 
   const handleSubjectChange = (newSubjectId: string) => {
     setSubjectId(newSubjectId);
     const subj = subjects.find((s) => s.id === newSubjectId);
+    let activeGrade = selectedSection?.grade_level ?? subj?.grade_level ?? 11;
+    if (!isEditing && subj && selectedSection?.grade_level !== subj.grade_level) {
+      const matchedSection = pickBestSectionForSubject(subj, sections);
+      if (matchedSection) {
+        setSectionId(matchedSection.id);
+        setSelectedSectionIds([matchedSection.id]);
+        activeGrade = matchedSection.grade_level;
+      }
+    }
     if (subj?.minutes_per_week && (!isEditing || linkedPlotCount === 0)) {
       setTeachingMinutes(subj.minutes_per_week);
       if (!hasManualSessionEdit) {
-        const grade = selectedSection?.grade_level ?? subj.grade_level ?? 11;
-        setSessionMinutes(inferDefaultSessionMinutes(grade, subj.minutes_per_week));
+        setSessionMinutes(inferDefaultSessionMinutes(activeGrade, subj.minutes_per_week));
       }
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!teacherId || !subjectId || !sectionId) {
-      setErrorMessage("Please select teacher, subject, and section.");
+    const targetSectionIds = isEditing
+      ? sectionId
+        ? [sectionId]
+        : []
+      : selectedSectionIds;
+
+    if (!subjectId || targetSectionIds.length === 0) {
+      setErrorMessage("Please select a subject and at least one section.");
       return;
     }
 
@@ -223,7 +308,7 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
         const res = await updateTeacherLoad(
           editingLoad.id,
           {
-            teacher_id: teacherId,
+            teacher_id: teacherId || null,
             subject_id: subjectId,
             section_id: sectionId,
             room_id: finalRoomId,
@@ -255,31 +340,62 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
         );
         onClose();
       } else {
-        const res = await createTeacherLoad({
-          term_id: termId,
-          teacher_id: teacherId,
-          subject_id: subjectId,
-          section_id: sectionId,
-          room_id: finalRoomId,
-          session_minutes: Number(sessionMinutes) || (selectedSection && selectedSection.grade_level <= 10 ? 50 : 60),
-          teaching_minutes_weekly: Number(teachingMinutes) || 240,
-          ancillary_minutes_weekly: Number(ancillaryMinutes) || 0,
-          ancillary_description: ancillaryDescription.trim() || undefined,
-        });
+        const createdLoads: TeacherSubjectLoad[] = [];
+        const failedMessages: string[] = [];
 
-        if (!res.data) {
-          setErrorMessage(
-            res.error ||
-              "Failed to assign load. This teacher may already be assigned to this subject and section in this term."
-          );
-          return;
+        for (const targetSecId of targetSectionIds) {
+          const targetSecObj = sections.find((s) => s.id === targetSecId);
+          const secRoomId =
+            hasManualRoomEdit || isCustomRoom
+              ? finalRoomId
+              : targetSecObj?.room_id || finalRoomId || null;
+          const secRoomObj = rooms.find((r) => r.id === secRoomId) || targetSecObj?.room;
+          const targetGrade = targetSecObj?.grade_level ?? selectedSection?.grade_level ?? 11;
+          const effectiveSessMins = Number(sessionMinutes) || (targetGrade <= 10 ? 50 : 60);
+
+          const res = await createTeacherLoad({
+            term_id: termId,
+            teacher_id: teacherId || null,
+            subject_id: subjectId,
+            section_id: targetSecId,
+            room_id: secRoomId,
+            session_minutes: effectiveSessMins,
+            teaching_minutes_weekly: Number(teachingMinutes) || 240,
+            ancillary_minutes_weekly: Number(ancillaryMinutes) || 0,
+            ancillary_description: ancillaryDescription.trim() || undefined,
+          });
+
+          if (!res.data) {
+            failedMessages.push(
+              `${targetSecObj ? `Grade ${targetSecObj.grade_level} - ${targetSecObj.section_name}` : "Section"}: ${res.error || "Already exists"}`
+            );
+          } else {
+            createdLoads.push({
+              ...res.data,
+              room_id: secRoomId,
+              room: secRoomObj,
+            });
+          }
         }
 
-        onLoadCreated({
-          ...res.data,
-          room_id: finalRoomId,
-          room: resolvedRoomObj,
-        });
+        if (createdLoads.length > 0) {
+          if (onLoadsCreated) {
+            onLoadsCreated(createdLoads);
+          } else {
+            createdLoads.forEach((created) => onLoadCreated(created));
+          }
+        }
+
+        if (failedMessages.length > 0) {
+          setErrorMessage(
+            createdLoads.length > 0
+              ? `Added ${createdLoads.length} load(s), skipped ${failedMessages.length}: ${failedMessages[0]}`
+              : failedMessages[0] ||
+                  "Failed to assign load. This teacher may already be assigned to this subject and section in this term."
+          );
+          if (createdLoads.length === 0) return;
+        }
+
         onClose();
       }
     } catch (err: unknown) {
@@ -358,9 +474,9 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
               id="teacher-load-select"
               value={teacherId}
               onChange={(e) => setTeacherId(e.target.value)}
-              required
               className="w-full py-2 px-3 rounded-xl border border-sand-300 bg-white text-xs sm:text-sm text-cyprus-900 focus-visible:ring-2 focus-visible:ring-[#0F3D2E]"
             >
+              <option value="">-- Unassigned (No Teacher Yet) --</option>
               {teachers.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.full_name}
@@ -369,8 +485,8 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
             </select>
           </div>
 
-          {/* Subject & Section */}
-          <div className="grid grid-cols-2 gap-3">
+          {/* Subject & Section(s) */}
+          <div className="space-y-3">
             <div>
               <label
                 htmlFor="subject-load-select"
@@ -393,27 +509,185 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
               </select>
             </div>
 
-            <div>
-              <label
-                htmlFor="section-load-select"
-                className="block text-xs font-semibold text-cyprus-900 mb-1"
-              >
-                Class Section
-              </label>
-              <select
-                id="section-load-select"
-                value={sectionId}
-                onChange={(e) => setSectionId(e.target.value)}
-                required
-                className="w-full py-2 px-3 rounded-xl border border-sand-300 bg-white text-xs sm:text-sm text-cyprus-900 focus-visible:ring-2 focus-visible:ring-[#0F3D2E]"
-              >
-                {sections.map((sec) => (
-                  <option key={sec.id} value={sec.id}>
-                    Grade {sec.grade_level} - {sec.section_name}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {isEditing ? (
+              <div>
+                <label
+                  htmlFor="section-load-select"
+                  className="block text-xs font-semibold text-cyprus-900 mb-1"
+                >
+                  Class Section
+                </label>
+                <select
+                  id="section-load-select"
+                  value={sectionId}
+                  onChange={(e) => setSectionId(e.target.value)}
+                  required
+                  className="w-full py-2 px-3 rounded-xl border border-sand-300 bg-white text-xs sm:text-sm text-cyprus-900 focus-visible:ring-2 focus-visible:ring-[#0F3D2E]"
+                >
+                  {(() => {
+                    const chosenSubj = selectableSubjects.find((s) => s.id === subjectId);
+                    if (!chosenSubj) {
+                      return sections.map((sec) => (
+                        <option key={sec.id} value={sec.id}>
+                          Grade {sec.grade_level} - {sec.section_name}
+                        </option>
+                      ));
+                    }
+                    const sameGrade = sections.filter(
+                      (sec) => sec.grade_level === chosenSubj.grade_level
+                    );
+                    const otherGrades = sections.filter(
+                      (sec) => sec.grade_level !== chosenSubj.grade_level
+                    );
+                    return (
+                      <>
+                        {sameGrade.length > 0 && (
+                          <optgroup label={`Grade ${chosenSubj.grade_level} Sections`}>
+                            {sameGrade.map((sec) => (
+                              <option key={sec.id} value={sec.id}>
+                                Grade {sec.grade_level} - {sec.section_name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {otherGrades.length > 0 && (
+                          <optgroup label="Other Grade Levels">
+                            {otherGrades.map((sec) => (
+                              <option key={sec.id} value={sec.id}>
+                                Grade {sec.grade_level} - {sec.section_name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </>
+                    );
+                  })()}
+                </select>
+              </div>
+            ) : (
+              <div>
+                {(() => {
+                  const chosenSubj = selectableSubjects.find((s) => s.id === subjectId);
+                  const matchingSecs = chosenSubj
+                    ? sections.filter((sec) => sec.grade_level === chosenSubj.grade_level)
+                    : sections;
+                  const otherSecs = chosenSubj
+                    ? sections.filter((sec) => sec.grade_level !== chosenSubj.grade_level)
+                    : [];
+
+                  const toggleSec = (secId: string) => {
+                    setSelectedSectionIds((prev) => {
+                      const exists = prev.includes(secId);
+                      const next = exists ? prev.filter((id) => id !== secId) : [...prev, secId];
+                      if (next.length > 0 && (!sectionId || !next.includes(sectionId))) {
+                        setSectionId(next[0] || "");
+                      }
+                      return next;
+                    });
+                  };
+
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-cyprus-900">
+                          Class Sections ({selectedSectionIds.length} selected)
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {matchingSecs.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const ids = matchingSecs.map((s) => s.id);
+                                setSelectedSectionIds(ids);
+                                if (ids[0]) setSectionId(ids[0]);
+                              }}
+                              className="text-[11px] font-semibold text-[#0F3D2E] hover:underline cursor-pointer"
+                            >
+                              Select all Grade {chosenSubj?.grade_level}
+                            </button>
+                          )}
+                          {selectedSectionIds.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedSectionIds([])}
+                              className="text-[11px] font-semibold text-sand-600 hover:text-crimson-600 cursor-pointer"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="max-h-32 overflow-y-auto rounded-xl border border-sand-300 bg-sand-50/60 p-2 space-y-2">
+                        {matchingSecs.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {matchingSecs.map((sec) => {
+                              const checked = selectedSectionIds.includes(sec.id);
+                              return (
+                                <label
+                                  key={sec.id}
+                                  htmlFor={`load-sec-chk-${sec.id}`}
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                                    checked
+                                      ? "bg-[#E6EFEA] border-[#0F3D2E]/50 text-[#0F3D2E] font-semibold"
+                                      : "bg-white border-sand-200 text-cyprus-900 hover:bg-sand-50"
+                                  }`}
+                                >
+                                  <input
+                                    id={`load-sec-chk-${sec.id}`}
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleSec(sec.id)}
+                                    className="w-3.5 h-3.5 rounded accent-[#0F3D2E]"
+                                  />
+                                  <span>
+                                    Grade {sec.grade_level} - {sec.section_name}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {otherSecs.length > 0 && (
+                          <div className="pt-1 border-t border-sand-200/80">
+                            <div className="text-[10px] font-semibold text-sand-500 uppercase tracking-wide mb-1">
+                              Other Grade Levels
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {otherSecs.map((sec) => {
+                                const checked = selectedSectionIds.includes(sec.id);
+                                return (
+                                  <label
+                                    key={sec.id}
+                                    htmlFor={`load-sec-chk-${sec.id}`}
+                                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
+                                      checked
+                                        ? "bg-[#E6EFEA] border-[#0F3D2E]/50 text-[#0F3D2E] font-semibold"
+                                        : "bg-white border-sand-200 text-sand-700 hover:bg-sand-50"
+                                    }`}
+                                  >
+                                    <input
+                                      id={`load-sec-chk-${sec.id}`}
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => toggleSec(sec.id)}
+                                      className="w-3.5 h-3.5 rounded accent-[#0F3D2E]"
+                                    />
+                                    <span>
+                                      G{sec.grade_level} - {sec.section_name}
+                                    </span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
           </div>
 
           {/* Room Number / Laboratory (Defaults to Class Section Room) */}
@@ -591,12 +865,33 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
             </div>
 
             <div>
-              <label
-                htmlFor="ancillary-minutes"
-                className="block text-xs font-semibold text-cyprus-900 mb-1"
-              >
-                Ancillary Load Minutes
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label
+                  htmlFor="ancillary-minutes"
+                  className="block text-xs font-semibold text-cyprus-900"
+                >
+                  Ancillary Load Minutes
+                </label>
+                {selectedSection?.adviser_id &&
+                  selectedSection.adviser_id === teacherId &&
+                  ancillaryMinutes !== 240 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAncillaryMinutes(240);
+                        setHasManualAncillaryEdit(true);
+                        if (!ancillaryDescription.trim()) {
+                          setAncillaryDescription(
+                            `Class Adviser ${selectedSection.grade_level}-${selectedSection.section_name}`
+                          );
+                        }
+                      }}
+                      className="text-[10px] font-semibold text-[#0F3D2E] hover:underline cursor-pointer"
+                    >
+                      +240m Adviser Credit
+                    </button>
+                  )}
+              </div>
               <input
                 id="ancillary-minutes"
                 type="number"
@@ -604,10 +899,18 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
                 max="600"
                 step="30"
                 value={ancillaryMinutes}
-                onChange={(e) => setAncillaryMinutes(Number(e.target.value))}
+                onChange={(e) => {
+                  setAncillaryMinutes(Number(e.target.value));
+                  setHasManualAncillaryEdit(true);
+                }}
                 className="w-full py-2 px-3 rounded-xl border border-sand-300 bg-white text-xs sm:text-sm text-cyprus-900 focus-visible:ring-2 focus-visible:ring-[#0F3D2E]"
               />
-              <span className="text-[10px] text-sand-500">Advisory / coordinatorship</span>
+              <span className="text-[10px] text-sand-500">
+                {(ancillaryMinutes / 60).toFixed(1).replace(/\.0$/, "")} hrs/wk •{" "}
+                {isAdviserHgpAssignment
+                  ? "Adviser credit (240m standard)"
+                  : "Advisory / coordinatorship"}
+              </span>
             </div>
           </div>
 

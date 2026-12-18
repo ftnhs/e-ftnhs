@@ -4,14 +4,20 @@ import { Check, CheckSquare, Search, Square, X } from "lucide-react";
 
 type LevelScope = "ALL" | "JHS" | "SHS";
 
+interface TermSubjectSelectionEntry {
+  subject_id: string;
+  minutes_per_week: number | null;
+}
+
 interface SelectTermSubjectsModalProps {
   isOpen: boolean;
   termLabel: string;
   allSubjects: Subject[];
   initialSelectedIds: string[];
+  initialTermConfigs?: TermSubjectSelectionEntry[];
   isSaving: boolean;
   onClose: () => void;
-  onSave: (subjectIds: string[]) => Promise<void>;
+  onSave: (entries: TermSubjectSelectionEntry[]) => Promise<void>;
 }
 
 export const SelectTermSubjectsModal: React.FC<SelectTermSubjectsModalProps> = ({
@@ -19,11 +25,23 @@ export const SelectTermSubjectsModal: React.FC<SelectTermSubjectsModalProps> = (
   termLabel,
   allSubjects,
   initialSelectedIds,
+  initialTermConfigs = [],
   isSaving,
   onClose,
   onSave,
 }) => {
   const [selectedSet, setSelectedSet] = useState<Set<string>>(() => new Set(initialSelectedIds));
+  const [minutesInputBySubjectId, setMinutesInputBySubjectId] = useState<Record<string, string>>(
+    () => {
+      const initialMap: Record<string, string> = {};
+      for (const cfg of initialTermConfigs) {
+        if (cfg.minutes_per_week != null && cfg.minutes_per_week > 0) {
+          initialMap[cfg.subject_id] = String(cfg.minutes_per_week);
+        }
+      }
+      return initialMap;
+    }
+  );
   const [levelScope, setLevelScope] = useState<LevelScope>("ALL");
   const [gradeFilter, setGradeFilter] = useState<string>("ALL");
   const [search, setSearch] = useState<string>("");
@@ -105,7 +123,16 @@ export const SelectTermSubjectsModal: React.FC<SelectTermSubjectsModalProps> = (
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onSave(Array.from(selectedSet));
+    const entries: TermSubjectSelectionEntry[] = Array.from(selectedSet).map((id) => {
+      const subj = allSubjects.find((s) => s.id === id);
+      const rawInput = (minutesInputBySubjectId[id] || "").trim();
+      const parsed = rawInput ? Math.round(Number(rawInput)) : NaN;
+      const catalogMins = subj?.minutes_per_week || 0;
+      const minutes_per_week =
+        Number.isFinite(parsed) && parsed > 0 && parsed !== catalogMins ? parsed : null;
+      return { subject_id: id, minutes_per_week };
+    });
+    await onSave(entries);
   };
 
   const availableGrades =
@@ -260,17 +287,35 @@ export const SelectTermSubjectsModal: React.FC<SelectTermSubjectsModalProps> = (
               visibleSubjects.map((sub) => {
                 const checked = selectedSet.has(sub.id);
                 const isShs = sub.grade_level >= 11;
+                const rawOverride = minutesInputBySubjectId[sub.id];
+                const effectiveMins =
+                  rawOverride && Number(rawOverride) > 0
+                    ? Number(rawOverride)
+                    : sub.minutes_per_week;
+                const isOverridden =
+                  Boolean(rawOverride && Number(rawOverride) > 0) &&
+                  Number(rawOverride) !== sub.minutes_per_week;
+                const hrs = effectiveMins / 60;
+                const hrsLabel = Number.isInteger(hrs) ? `${hrs}h` : `${hrs.toFixed(1)}h`;
+
                 return (
-                  <label
+                  <div
                     key={sub.id}
-                    className={`flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-xl border cursor-pointer transition-colors ${
+                    className={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-xl border transition-colors ${
                       checked
                         ? "bg-white border-[#0F3D2E]/40 shadow-2xs"
                         : "bg-white/70 border-[#E3DDD1] hover:bg-white"
                     }`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <label
+                      htmlFor={`term-sub-chk-${sub.id}`}
+                      className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer"
+                    >
+                      <span className="sr-only">
+                        {sub.subject_code} {sub.subject_name}
+                      </span>
                       <input
+                        id={`term-sub-chk-${sub.id}`}
                         type="checkbox"
                         checked={checked}
                         onChange={() => toggleOne(sub.id)}
@@ -306,12 +351,43 @@ export const SelectTermSubjectsModal: React.FC<SelectTermSubjectsModalProps> = (
                           </span>
                         </div>
                       </div>
-                    </div>
+                    </label>
 
-                    <span className="font-mono text-[11px] text-[#5C6660] whitespace-nowrap shrink-0">
-                      {sub.minutes_per_week}m/wk
-                    </span>
-                  </label>
+                    {checked ? (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <input
+                          id={`term-sub-mins-${sub.id}`}
+                          type="number"
+                          min={30}
+                          step={10}
+                          aria-label={`Weekly minutes for ${sub.subject_code}`}
+                          value={
+                            rawOverride !== undefined ? rawOverride : String(sub.minutes_per_week)
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setMinutesInputBySubjectId((prev) => ({
+                              ...prev,
+                              [sub.id]: val,
+                            }));
+                          }}
+                          title={`Assigned weekly minutes for ${termLabel} (Catalog default: ${sub.minutes_per_week}m)`}
+                          className={`w-20 py-1 px-2 rounded-lg border text-right font-mono text-xs font-semibold ${
+                            isOverridden
+                              ? "border-amber-400 bg-amber-50 text-amber-900"
+                              : "border-[#E3DDD1] bg-[#FAF8F5] text-[#1C2420]"
+                          }`}
+                        />
+                        <span className="font-mono text-[11px] text-[#5C6660] whitespace-nowrap">
+                          m/wk ({hrsLabel})
+                        </span>
+                      </div>
+                    ) : (
+                      <span className="font-mono text-[11px] text-[#5C6660] whitespace-nowrap shrink-0">
+                        {sub.minutes_per_week}m/wk ({hrsLabel})
+                      </span>
+                    )}
+                  </div>
                 );
               })
             )}

@@ -99,6 +99,7 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
   });
   const [terms, setTerms] = useState<AcademicTerm[]>([]);
   const [sections, setSections] = useState<Section[]>([]);
+  const [allSections, setAllSections] = useState<Section[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [timeSlots, setTimeSlots] = useState<TimeSlot[]>([]);
@@ -110,7 +111,27 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
   const [selectedTermFilter, setSelectedTermFilter] = useState<string>("");
   const [selectedSubjectTermId, setSelectedSubjectTermId] = useState<string>("");
   const [selectedSubjectLevel, setSelectedSubjectLevel] = useState<"ALL" | "JHS" | "SHS">("ALL");
-  const [termSubjectIds, setTermSubjectIds] = useState<string[]>([]);
+  const [selectedSubjectSectionId, setSelectedSubjectSectionId] = useState<string>("ALL");
+  const [termSubjectConfigs, setTermSubjectConfigs] = useState<
+    Array<{ subject_id: string; minutes_per_week: number | null }>
+  >([]);
+  const [allTermSubjectRows, setAllTermSubjectRows] = useState<
+    Array<{ term_id: string; subject_id: string; minutes_per_week: number | null }>
+  >([]);
+  const [allTermLoadRefs, setAllTermLoadRefs] = useState<
+    Array<{
+      id: string;
+      term_id: string;
+      subject_id: string;
+      section_id: string;
+      teacher_id: string | null;
+      is_plotted: boolean;
+    }>
+  >([]);
+  const termSubjectIds = useMemo(
+    () => termSubjectConfigs.map((c) => c.subject_id),
+    [termSubjectConfigs]
+  );
   const [termSubjectsTableMissing, setTermSubjectsTableMissing] = useState<boolean>(false);
   const [isSelectTermSubjectsOpen, setIsSelectTermSubjectsOpen] = useState<boolean>(false);
   const [isPopulateTermSubjectsOpen, setIsPopulateTermSubjectsOpen] = useState<boolean>(false);
@@ -151,6 +172,9 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
         subjectsData,
         slotsData,
         roomsData,
+        allTermSubjectsMeta,
+        allSectionsData,
+        allLoadRefsData,
       ] = await Promise.all([
         schoolReferenceService.fetchSchoolSettings(),
         schoolReferenceService.fetchAcademicTerms(),
@@ -158,19 +182,30 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
         schoolReferenceService.fetchSubjects(),
         schoolReferenceService.fetchTimeSlots(),
         schoolReferenceService.fetchRooms(),
+        schoolReferenceService.fetchAllTermSubjects(),
+        schoolReferenceService.fetchSections(),
+        schoolReferenceService.fetchAllTermLoadRefs(),
       ]);
 
       // Fetch sections filtered to the active term to avoid showing all 3 terms (30 rows)
       const activeTermId = termsData.find((t) => t.is_active)?.id;
-      const sectionsData = await schoolReferenceService.fetchSections(activeTermId);
+      const sectionsData = activeTermId
+        ? allSectionsData.filter((s) => s.term_id === activeTermId)
+        : allSectionsData;
 
       setSchoolSettings(settingsData);
       setTerms(termsData);
       setSections(sectionsData);
+      setAllSections(allSectionsData);
       setDepartments(deptsData);
       setSubjects(subjectsData);
       setTimeSlots(slotsData);
       setRooms(roomsData);
+      setAllTermSubjectRows(allTermSubjectsMeta.rows);
+      setAllTermLoadRefs(allLoadRefsData);
+      if (allTermSubjectsMeta.tableMissing) {
+        setTermSubjectsTableMissing(true);
+      }
 
       setSelectedTermFilter((prev) => {
         if (prev && (prev ==="ALL" || termsData.some((t) => t.id === prev))) {
@@ -208,13 +243,13 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
 
   const refreshSelectedTermSubjects = useCallback(async (termId: string) => {
     if (!termId || termId === "MASTER") {
-      setTermSubjectIds([]);
+      setTermSubjectConfigs([]);
       setTermSubjectsTableMissing(false);
       return;
     }
     try {
-      const res = await schoolReferenceService.fetchTermSubjectIds(termId);
-      setTermSubjectIds(res.subjectIds);
+      const res = await schoolReferenceService.fetchTermSubjectConfigs(termId);
+      setTermSubjectConfigs(res.configs);
       setTermSubjectsTableMissing(res.tableMissing);
     } catch (err) {
       console.error("Failed to fetch term subjects:", err);
@@ -511,35 +546,72 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
     curriculum_version: SubjectCurriculumVersion;
     minutes_per_week: number;
     requires_lab: boolean;
+    term_offerings?: Array<{
+      term_id: string;
+      minutes_per_week: number | null;
+      section_ids?: string[];
+    }>;
   }) => {
     setIsSaving(true);
     try {
+      const { term_offerings, ...catalogData } = subjectData;
+      let savedSubject: Subject;
+
       if (editingSubject) {
-        const updated = await schoolReferenceService.updateSubject(
+        savedSubject = await schoolReferenceService.updateSubject(
           editingSubject.id,
-          subjectData
+          catalogData
         );
         setSubjects((prev) =>
-          prev.map((s) => (s.id === updated.id ? updated : s))
+          prev.map((s) => (s.id === savedSubject.id ? savedSubject : s))
         );
-        showToast("Subject updated successfully.");
       } else {
-        const created = await schoolReferenceService.createSubject(subjectData);
-        setSubjects((prev) => [...prev, created]);
-        if (
-          selectedSubjectTermId &&
-          selectedSubjectTermId !== "MASTER" &&
-          !termSubjectsTableMissing
-        ) {
-          await schoolReferenceService.addTermSubject(selectedSubjectTermId, created.id);
-          setTermSubjectIds((prev) =>
-            prev.includes(created.id) ? prev : [...prev, created.id]
-          );
-          showToast("New subject added to catalog and selected term.");
-        } else {
-          showToast("New subject added to catalog.");
-        }
+        savedSubject = await schoolReferenceService.createSubject(catalogData);
+        setSubjects((prev) => [...prev, savedSubject]);
       }
+
+      if (!termSubjectsTableMissing && term_offerings !== undefined) {
+        await schoolReferenceService.setSubjectTerms(
+          savedSubject.id,
+          term_offerings,
+          savedSubject.minutes_per_week,
+          allSections
+        );
+        setAllTermSubjectRows((prev) => [
+          ...prev.filter((r) => r.subject_id !== savedSubject.id),
+          ...term_offerings.map((o) => ({
+            term_id: o.term_id,
+            subject_id: savedSubject.id,
+            minutes_per_week: o.minutes_per_week,
+          })),
+        ]);
+        if (selectedSubjectTermId && selectedSubjectTermId !== "MASTER") {
+          const matchedForCurrent = term_offerings.find(
+            (o) => o.term_id === selectedSubjectTermId
+          );
+          setTermSubjectConfigs((prev) => {
+            const without = prev.filter((c) => c.subject_id !== savedSubject.id);
+            return matchedForCurrent
+              ? [
+                  ...without,
+                  {
+                    subject_id: savedSubject.id,
+                    minutes_per_week: matchedForCurrent.minutes_per_week,
+                  },
+                ]
+              : without;
+          });
+        }
+        const termCount = term_offerings.length;
+        showToast(
+          editingSubject
+            ? `Updated ${savedSubject.subject_code} across ${termCount} term${termCount === 1 ? "" : "s"}.`
+            : `Added ${savedSubject.subject_code} to ${termCount} term${termCount === 1 ? "" : "s"}.`
+        );
+      } else {
+        showToast(editingSubject ? "Subject updated successfully." : "New subject added to catalog.");
+      }
+
       setIsSubjectModalOpen(false);
       setEditingSubject(null);
       loadAllReferenceData();
@@ -573,7 +645,7 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
     }
     try {
       await schoolReferenceService.removeTermSubject(selectedSubjectTermId, subject.id);
-      setTermSubjectIds((prev) => prev.filter((id) => id !== subject.id));
+      setTermSubjectConfigs((prev) => prev.filter((c) => c.subject_id !== subject.id));
       showToast(`${subject.subject_code} removed from this term.`);
     } catch (err) {
       console.error("Failed to remove subject from term:", err);
@@ -581,14 +653,24 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
     }
   };
 
-  const handleSaveTermSubjects = async (subjectIds: string[]) => {
+  const handleSaveTermSubjects = async (
+    entries: Array<{ subject_id: string; minutes_per_week: number | null }>
+  ) => {
     if (!selectedSubjectTermId || selectedSubjectTermId === "MASTER") return;
     setIsSaving(true);
     try {
-      await schoolReferenceService.setTermSubjects(selectedSubjectTermId, subjectIds);
-      setTermSubjectIds(subjectIds);
+      const catalogMinutesById: Record<string, number> = {};
+      for (const s of subjects) {
+        catalogMinutesById[s.id] = s.minutes_per_week;
+      }
+      await schoolReferenceService.setTermSubjects(
+        selectedSubjectTermId,
+        entries,
+        catalogMinutesById
+      );
+      setTermSubjectConfigs(entries);
       setIsSelectTermSubjectsOpen(false);
-      showToast(`Updated term subjects (${subjectIds.length} selected).`);
+      showToast(`Updated term subjects (${entries.length} selected).`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to save term subjects.";
       showToast(msg, "error");
@@ -876,9 +958,21 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
     if (isViewingMasterSubjectCatalog) {
       return subjects;
     }
-    const idSet = new Set(termSubjectIds);
-    return subjects.filter((sub) => idSet.has(sub.id));
-  }, [subjects, isViewingMasterSubjectCatalog, termSubjectIds]);
+    const configById = new Map(
+      termSubjectConfigs.map((c) => [c.subject_id, c.minutes_per_week])
+    );
+    return subjects
+      .filter((sub) => configById.has(sub.id))
+      .map((sub) => {
+        const overrideMins = configById.get(sub.id);
+        return {
+          ...sub,
+          catalog_minutes_per_week: sub.minutes_per_week,
+          minutes_per_week:
+            overrideMins != null && overrideMins > 0 ? overrideMins : sub.minutes_per_week,
+        };
+      });
+  }, [subjects, isViewingMasterSubjectCatalog, termSubjectConfigs]);
 
   const subjectLevelCounts = useMemo(() => {
     let jhs = 0;
@@ -890,7 +984,59 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
     return { all: termActiveSubjects.length, jhs, shs };
   }, [termActiveSubjects]);
 
+  const availableSubjectSections = useMemo(() => {
+    const scopeTermId =
+      selectedSubjectTermId && selectedSubjectTermId !== "MASTER"
+        ? selectedSubjectTermId
+        : activeTerm?.id || terms[0]?.id || "";
+    const pool = scopeTermId
+      ? allSections.filter((s) => s.term_id === scopeTermId)
+      : allSections;
+
+    return pool
+      .filter((s) => {
+        if (selectedSubjectLevel === "JHS" && s.grade_level > 10) return false;
+        if (selectedSubjectLevel === "SHS" && s.grade_level < 11) return false;
+        if (selectedGradeFilter !== "ALL" && s.grade_level.toString() !== selectedGradeFilter) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (a.grade_level !== b.grade_level) return a.grade_level - b.grade_level;
+        return a.section_name.localeCompare(b.section_name);
+      });
+  }, [
+    allSections,
+    selectedSubjectTermId,
+    activeTerm?.id,
+    terms,
+    selectedSubjectLevel,
+    selectedGradeFilter,
+  ]);
+
+  const subjectSectionNamesBySubjectId = useMemo(() => {
+    const map = new Map<string, string[]>();
+    if (!selectedSubjectTermId || selectedSubjectTermId === "MASTER") return map;
+    const secById = new Map(allSections.map((s) => [s.id, s]));
+    for (const ref of allTermLoadRefs) {
+      if (ref.term_id !== selectedSubjectTermId) continue;
+      const sec = secById.get(ref.section_id);
+      if (!sec) continue;
+      const curr = map.get(ref.subject_id) || [];
+      if (!curr.includes(sec.section_name)) {
+        map.set(ref.subject_id, [...curr, sec.section_name]);
+      }
+    }
+    return map;
+  }, [allTermLoadRefs, selectedSubjectTermId, allSections]);
+
   const filteredSubjects = useMemo(() => {
+    const activeSectionObj =
+      selectedSubjectSectionId !== "ALL"
+        ? availableSubjectSections.find((s) => s.id === selectedSubjectSectionId) || null
+        : null;
+
     return termActiveSubjects.filter((sub) => {
       if (selectedSubjectLevel === "JHS" && sub.grade_level > 10) {
         return false;
@@ -901,18 +1047,70 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
       if (selectedGradeFilter !=="ALL" && sub.grade_level.toString() !== selectedGradeFilter) {
         return false;
       }
+      if (activeSectionObj) {
+        if (!isViewingMasterSubjectCatalog && selectedSubjectTermId) {
+          const subjectTermLoads = allTermLoadRefs.filter(
+            (r) => r.term_id === selectedSubjectTermId && r.subject_id === sub.id
+          );
+          if (subjectTermLoads.length > 0) {
+            if (!subjectTermLoads.some((r) => r.section_id === activeSectionObj.id)) {
+              return false;
+            }
+          } else {
+            if (sub.grade_level !== activeSectionObj.grade_level) return false;
+            const subCode = sub.subject_code.toUpperCase();
+            const subTrack = (sub.track_strand || "").toUpperCase();
+            const secName = activeSectionObj.section_name.toUpperCase();
+            const secTrack = (activeSectionObj.track_strand || "").toUpperCase();
+            if (subCode.includes("ICT") && !secName.includes("ICT")) return false;
+            if (subTrack && !["JHS", "SHS"].includes(subTrack)) {
+              if (subTrack.includes("HUMSS") && !secName.includes("HUMSS") && subTrack.includes("ICT") && secName !== "ICT") {
+                return false;
+              }
+              if (subTrack.includes("HUMSS") && !subTrack.includes("ICT") && !secName.includes("HUMSS")) {
+                return false;
+              }
+              if (subTrack.includes("TECHPRO") && !secName.includes("TECHPRO")) return false;
+              if (
+                subTrack.includes("ICT") &&
+                !subTrack.includes("TECHPRO") &&
+                !subTrack.includes("HUMSS") &&
+                secName !== "ICT"
+              ) {
+                return false;
+              }
+              if (subTrack.includes("ACADEMIC") && !secTrack.includes("ACADEMIC")) return false;
+            }
+          }
+        } else if (sub.grade_level !== activeSectionObj.grade_level) {
+          return false;
+        }
+      }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
+        const secNames = (subjectSectionNamesBySubjectId.get(sub.id) || []).join(" ").toLowerCase();
         return (
           sub.subject_code.toLowerCase().includes(q) ||
           sub.subject_name.toLowerCase().includes(q) ||
           (sub.track_strand && sub.track_strand.toLowerCase().includes(q)) ||
-          (sub.curriculum_version && sub.curriculum_version.toLowerCase().includes(q))
+          (sub.curriculum_version && sub.curriculum_version.toLowerCase().includes(q)) ||
+          secNames.includes(q)
         );
       }
       return true;
     });
-  }, [termActiveSubjects, selectedSubjectLevel, selectedGradeFilter, searchQuery]);
+  }, [
+    termActiveSubjects,
+    selectedSubjectLevel,
+    selectedGradeFilter,
+    selectedSubjectSectionId,
+    availableSubjectSections,
+    isViewingMasterSubjectCatalog,
+    selectedSubjectTermId,
+    allTermLoadRefs,
+    searchQuery,
+    subjectSectionNamesBySubjectId,
+  ]);
 
   return (
     <div className="space-y-6">
@@ -1763,6 +1961,7 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
                       onClick={() => {
                         setSelectedSubjectLevel("ALL");
                         setSelectedGradeFilter("ALL");
+                        setSelectedSubjectSectionId("ALL");
                       }}
                       className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                         selectedSubjectLevel === "ALL"
@@ -1779,6 +1978,7 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
                         if (selectedGradeFilter !== "ALL" && Number(selectedGradeFilter) > 10) {
                           setSelectedGradeFilter("ALL");
                         }
+                        setSelectedSubjectSectionId("ALL");
                       }}
                       className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                         selectedSubjectLevel === "JHS"
@@ -1795,6 +1995,7 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
                         if (selectedGradeFilter !== "ALL" && Number(selectedGradeFilter) < 11) {
                           setSelectedGradeFilter("ALL");
                         }
+                        setSelectedSubjectSectionId("ALL");
                       }}
                       className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                         selectedSubjectLevel === "SHS"
@@ -1813,7 +2014,10 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
                       </span>
                       <select
                         value={selectedSubjectTermId}
-                        onChange={(e) => setSelectedSubjectTermId(e.target.value)}
+                        onChange={(e) => {
+                          setSelectedSubjectTermId(e.target.value);
+                          setSelectedSubjectSectionId("ALL");
+                        }}
                         aria-label="Filter subjects by academic term"
                         className="py-1.5 px-3 rounded-lg border border-sand-300 bg-white text-xs font-semibold text-cyprus-900"
                       >
@@ -1833,7 +2037,10 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
                       </span>
                       <select
                         value={selectedGradeFilter}
-                        onChange={(e) => setSelectedGradeFilter(e.target.value)}
+                        onChange={(e) => {
+                          setSelectedGradeFilter(e.target.value);
+                          setSelectedSubjectSectionId("ALL");
+                        }}
                         aria-label="Filter subjects by grade level"
                         className="py-1.5 px-3 rounded-lg border border-sand-300 bg-white text-xs font-semibold text-cyprus-900"
                       >
@@ -1858,6 +2065,29 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
                             <option value="12">Grade 12 (SHS)</option>
                           </>
                         )}
+                      </select>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-sand-600 font-semibold whitespace-nowrap">
+                        Section:
+                      </span>
+                      <select
+                        value={selectedSubjectSectionId}
+                        onChange={(e) => setSelectedSubjectSectionId(e.target.value)}
+                        aria-label="Filter subjects by class section"
+                        className="py-1.5 px-3 rounded-lg border border-sand-300 bg-white text-xs font-semibold text-cyprus-900"
+                      >
+                        <option value="ALL">
+                          {selectedGradeFilter !== "ALL"
+                            ? `All Grade ${selectedGradeFilter} Sections`
+                            : "All Sections"}
+                        </option>
+                        {availableSubjectSections.map((sec) => (
+                          <option key={sec.id} value={sec.id}>
+                            Grade {sec.grade_level} - {sec.section_name}
+                          </option>
+                        ))}
                       </select>
                     </div>
                   </div>
@@ -1926,10 +2156,21 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
                             <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-sand-100 text-sand-800 border border-sand-200">
                               {sub.category} {sub.track_strand ? `• ${sub.track_strand}` :""}
                             </span>
+                            {(subjectSectionNamesBySubjectId.get(sub.id) || []).length > 0 && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#E6EFEA] text-[#0F3D2E] border border-[#B8CEC5]">
+                                {(subjectSectionNamesBySubjectId.get(sub.id) || []).join(", ")}
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="py-3 px-4 text-sand-700 font-mono">
-                          {sub.minutes_per_week} mins
+                          <div>{sub.minutes_per_week} mins</div>
+                          {sub.catalog_minutes_per_week != null &&
+                            sub.catalog_minutes_per_week !== sub.minutes_per_week && (
+                              <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-sans text-[10px] font-semibold">
+                                Term time (Default: {sub.catalog_minutes_per_week}m)
+                              </span>
+                            )}
                         </td>
                         <td className="py-3 px-4">
                           {sub.requires_lab ? (
@@ -2418,6 +2659,25 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
           schoolYear={
             selectedSubjectTermObj?.school_year || activeTerm?.school_year || "2026-2027"
           }
+          terms={!termSubjectsTableMissing ? terms : []}
+          allSections={allSections}
+          initialTermOfferings={
+            editingSubject
+              ? allTermSubjectRows
+                  .filter((r) => r.subject_id === editingSubject.id)
+                  .map((r) => ({
+                    term_id: r.term_id,
+                    minutes_per_week: r.minutes_per_week,
+                  }))
+              : selectedSubjectTermId && selectedSubjectTermId !== "MASTER"
+                ? [{ term_id: selectedSubjectTermId, minutes_per_week: null }]
+                : []
+          }
+          initialTermLoadRefs={
+            editingSubject
+              ? allTermLoadRefs.filter((l) => l.subject_id === editingSubject.id)
+              : []
+          }
           defaultGradeLevel={
             selectedGradeFilter !== "ALL"
               ? Number(selectedGradeFilter)
@@ -2441,6 +2701,7 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
           termLabel={`SY ${selectedSubjectTermObj.school_year} • Term ${selectedSubjectTermObj.term_number}`}
           allSubjects={subjects}
           initialSelectedIds={termSubjectIds}
+          initialTermConfigs={termSubjectConfigs}
           isSaving={isSaving}
           onClose={() => setIsSelectTermSubjectsOpen(false)}
           onSave={handleSaveTermSubjects}
@@ -3055,6 +3316,17 @@ interface SubjectFormModalProps {
   isOpen: boolean;
   initialData: Subject | null;
   schoolYear?: string | null;
+  terms?: AcademicTerm[];
+  allSections?: Section[];
+  initialTermOfferings?: Array<{ term_id: string; minutes_per_week: number | null }>;
+  initialTermLoadRefs?: Array<{
+    id: string;
+    term_id: string;
+    subject_id: string;
+    section_id: string;
+    teacher_id: string | null;
+    is_plotted: boolean;
+  }>;
   defaultGradeLevel?: number;
   onClose: () => void;
   onSave: (data: {
@@ -3066,6 +3338,11 @@ interface SubjectFormModalProps {
     curriculum_version: SubjectCurriculumVersion;
     minutes_per_week: number;
     requires_lab: boolean;
+    term_offerings?: Array<{
+      term_id: string;
+      minutes_per_week: number | null;
+      section_ids?: string[];
+    }>;
   }) => Promise<void>;
   isSaving: boolean;
 }
@@ -3073,6 +3350,10 @@ interface SubjectFormModalProps {
 const SubjectFormModal: React.FC<SubjectFormModalProps> = ({
   initialData,
   schoolYear = "2026-2027",
+  terms = [],
+  allSections = [],
+  initialTermOfferings = [],
+  initialTermLoadRefs = [],
   defaultGradeLevel = 7,
   onClose,
   onSave,
@@ -3080,6 +3361,8 @@ const SubjectFormModal: React.FC<SubjectFormModalProps> = ({
 }) => {
   const startingGrade = initialData?.grade_level || defaultGradeLevel;
   const grade12IsOldShs = isOldShsGrade12ForSchoolYear(12, schoolYear);
+  const catalogDefaultMinutes =
+    initialData?.catalog_minutes_per_week ?? initialData?.minutes_per_week ?? 240;
 
   const [subjectCode, setSubjectCode] = useState(initialData?.subject_code ||"");
   const [subjectName, setSubjectName] = useState(initialData?.subject_name ||"");
@@ -3091,8 +3374,37 @@ const SubjectFormModal: React.FC<SubjectFormModalProps> = ({
   const [curriculumVersion, setCurriculumVersion] = useState<SubjectCurriculumVersion>(
     initialData?.curriculum_version || defaultCurriculumVersionForGrade(startingGrade, schoolYear)
   );
-  const [minutesPerWeek, setMinutesPerWeek] = useState<number>(initialData?.minutes_per_week || 240);
+  const [minutesPerWeek, setMinutesPerWeek] = useState<number>(catalogDefaultMinutes);
   const [requiresLab, setRequiresLab] = useState<boolean>(initialData?.requires_lab || false);
+  const [checkedTermIds, setCheckedTermIds] = useState<Set<string>>(
+    () => new Set(initialTermOfferings.map((o) => o.term_id))
+  );
+  const [termMinutesInput, setTermMinutesInput] = useState<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    for (const o of initialTermOfferings) {
+      if (o.minutes_per_week != null && o.minutes_per_week > 0) {
+        map[o.term_id] = String(o.minutes_per_week);
+      }
+    }
+    return map;
+  });
+  const [sectionIdsByTerm, setSectionIdsByTerm] = useState<Record<string, string[]>>(() => {
+    const map: Record<string, string[]> = {};
+    for (const t of terms) {
+      const existingSecs = initialTermLoadRefs
+        .filter((l) => l.term_id === t.id)
+        .map((l) => l.section_id);
+      if (existingSecs.length > 0) {
+        map[t.id] = Array.from(new Set(existingSecs));
+      } else if (!initialData && initialTermOfferings.some((o) => o.term_id === t.id)) {
+        map[t.id] = allSections
+          .filter((s) => s.term_id === t.id && s.grade_level === startingGrade)
+          .map((s) => s.id);
+      }
+    }
+    return map;
+  });
+  const [showOtherGradesByTerm, setShowOtherGradesByTerm] = useState<Record<string, boolean>>({});
   const [isCustomTrack, setIsCustomTrack] = useState<boolean>(() => {
     const val = initialData?.track_strand?.trim() || "";
     return Boolean(val) && !SSHS_TRACK_OPTIONS.includes(val as (typeof SSHS_TRACK_OPTIONS)[number]);
@@ -3100,8 +3412,68 @@ const SubjectFormModal: React.FC<SubjectFormModalProps> = ({
 
   const isSshsSubject = curriculumVersion === "SSHS" || isSshsGrade(gradeLevel, schoolYear);
 
+  const toggleTermOffering = (termId: string) => {
+    const willBeChecked = !checkedTermIds.has(termId);
+    setCheckedTermIds((prev) => {
+      const next = new Set(prev);
+      if (willBeChecked) {
+        next.add(termId);
+      } else {
+        next.delete(termId);
+      }
+      return next;
+    });
+
+    if (willBeChecked && !sectionIdsByTerm[termId]?.length) {
+      const matching = allSections
+        .filter((s) => s.term_id === termId && s.grade_level === gradeLevel)
+        .map((s) => s.id);
+      if (matching.length > 0) {
+        setSectionIdsByTerm((prev) => ({
+          ...prev,
+          [termId]: matching,
+        }));
+      }
+    }
+  };
+
+  const toggleTermSection = (termId: string, secId: string) => {
+    const lockedRef = initialTermLoadRefs.find(
+      (l) => l.term_id === termId && l.section_id === secId && (l.teacher_id || l.is_plotted)
+    );
+    if (lockedRef) return;
+
+    setSectionIdsByTerm((prev) => {
+      const current = new Set(prev[termId] || []);
+      if (current.has(secId)) {
+        current.delete(secId);
+      } else {
+        current.add(secId);
+      }
+      return { ...prev, [termId]: Array.from(current) };
+    });
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const safeDefaultMins = Math.max(10, Math.round(Number(minutesPerWeek) || 240));
+    const term_offerings =
+      terms.length > 0
+        ? Array.from(checkedTermIds).map((termId) => {
+            const raw = (termMinutesInput[termId] || "").trim();
+            const parsed = raw ? Math.round(Number(raw)) : NaN;
+            const override =
+              Number.isFinite(parsed) && parsed > 0 && parsed !== safeDefaultMins
+                ? parsed
+                : null;
+            return {
+              term_id: termId,
+              minutes_per_week: override,
+              section_ids: sectionIdsByTerm[termId] || [],
+            };
+          })
+        : undefined;
+
     onSave({
       subject_code: subjectCode.trim().toUpperCase(),
       subject_name: subjectName.trim(),
@@ -3109,15 +3481,16 @@ const SubjectFormModal: React.FC<SubjectFormModalProps> = ({
       track_strand: trackStrand.trim() || null,
       category,
       curriculum_version: curriculumVersion,
-      minutes_per_week: minutesPerWeek,
+      minutes_per_week: safeDefaultMins,
       requires_lab: requiresLab,
+      term_offerings,
     });
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-cyprus-950/60 backdrop-blur-xs animate-in fade-in">
-      <div className="w-full max-w-md bg-white rounded-2xl border border-sand-300 shadow-xl overflow-hidden">
-        <div className="p-4 border-b border-sand-200 flex items-center justify-between">
+      <div className="w-full max-w-lg max-h-[92vh] flex flex-col bg-white rounded-2xl border border-sand-300 shadow-xl overflow-hidden">
+        <div className="p-4 border-b border-sand-200 flex items-center justify-between shrink-0">
           <h3 className="text-sm font-bold text-cyprus-900 font-display">
             {initialData ?"Edit Curriculum Subject" :"Add Curriculum Subject"}
           </h3>
@@ -3130,7 +3503,7 @@ const SubjectFormModal: React.FC<SubjectFormModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-4 space-y-4">
+        <form onSubmit={handleSubmit} className="p-4 space-y-4 overflow-y-auto flex-1">
           <div className="grid grid-cols-3 gap-3">
             <div>
               <label htmlFor="modal-sub-code" className="block text-xs font-semibold text-cyprus-900 mb-1">
@@ -3278,12 +3651,13 @@ const SubjectFormModal: React.FC<SubjectFormModalProps> = ({
 
             <div>
               <label htmlFor="modal-sub-mins" className="block text-xs font-semibold text-cyprus-900 mb-1">
-                Minutes / Week
+                Default Minutes / Week
               </label>
               <input
                 id="modal-sub-mins"
                 type="number"
-                step={30}
+                step={10}
+                min={30}
                 value={minutesPerWeek}
                 onChange={(e) => setMinutesPerWeek(Number(e.target.value))}
                 className="w-full py-2 px-3 rounded-lg border border-sand-300 bg-white text-xs font-mono font-medium text-cyprus-900"
@@ -3291,6 +3665,208 @@ const SubjectFormModal: React.FC<SubjectFormModalProps> = ({
               />
             </div>
           </div>
+
+          {terms.length > 0 && (
+            <div className="rounded-xl border border-sand-200 bg-sand-50/70 p-3 space-y-2.5">
+              <div>
+                <div className="text-xs font-bold text-cyprus-900">
+                  Assign to Academic Terms &amp; Sections ({checkedTermIds.size} selected)
+                </div>
+                <p className="text-[11px] text-sand-600">
+                  Check each term and select one or more sections that will take this subject.
+                </p>
+              </div>
+              <div className="space-y-2 max-h-60 overflow-y-auto pr-0.5">
+                {terms.map((t) => {
+                  const isChecked = checkedTermIds.has(t.id);
+                  const rawOverride = termMinutesInput[t.id];
+                  const effectiveMins =
+                    rawOverride && Number(rawOverride) > 0
+                      ? Number(rawOverride)
+                      : minutesPerWeek || 240;
+                  const hrs = effectiveMins / 60;
+                  const hrsLabel = Number.isInteger(hrs) ? `${hrs}h` : `${hrs.toFixed(1)}h`;
+                  const isCustomized =
+                    isChecked &&
+                    Boolean(rawOverride && Number(rawOverride) > 0) &&
+                    Number(rawOverride) !== minutesPerWeek;
+
+                  const termSections = allSections.filter((s) => s.term_id === t.id);
+                  const matchingGradeSecs = termSections.filter(
+                    (s) => s.grade_level === gradeLevel
+                  );
+                  const otherGradeSecs = termSections.filter(
+                    (s) => s.grade_level !== gradeLevel
+                  );
+                  const chosenSecSet = new Set(sectionIdsByTerm[t.id] || []);
+                  const showOtherGrades = Boolean(showOtherGradesByTerm[t.id]);
+                  const visibleSections = showOtherGrades
+                    ? [...matchingGradeSecs, ...otherGradeSecs]
+                    : matchingGradeSecs.length > 0
+                      ? matchingGradeSecs
+                      : termSections;
+
+                  return (
+                    <div
+                      key={t.id}
+                      className={`px-2.5 py-2 rounded-lg border transition-colors ${
+                        isChecked
+                          ? "bg-white border-[#0F3D2E]/40"
+                          : "bg-white/60 border-sand-200"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor={`sub-term-chk-${t.id}`}
+                          className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer text-xs font-semibold text-cyprus-900"
+                        >
+                          <input
+                            id={`sub-term-chk-${t.id}`}
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleTermOffering(t.id)}
+                            className="w-4 h-4 rounded accent-[#0F3D2E] cursor-pointer shrink-0"
+                          />
+                          <span className="truncate">
+                            SY {t.school_year} • Term {t.term_number}
+                          </span>
+                          {t.is_active && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#E6EFEA] text-[#0F3D2E] text-[10px] font-bold shrink-0">
+                              Active
+                            </span>
+                          )}
+                        </label>
+
+                        {isChecked ? (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <input
+                              id={`sub-term-mins-${t.id}`}
+                              type="number"
+                              min={30}
+                              step={10}
+                              aria-label={`Weekly minutes for SY ${t.school_year} Term ${t.term_number}`}
+                              value={
+                                rawOverride !== undefined ? rawOverride : String(minutesPerWeek || 240)
+                              }
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setTermMinutesInput((prev) => ({ ...prev, [t.id]: val }));
+                              }}
+                              className={`w-16 py-1 px-2 rounded-md border text-right font-mono text-xs font-semibold ${
+                                isCustomized
+                                  ? "border-amber-400 bg-amber-50 text-amber-900"
+                                  : "border-sand-300 bg-sand-50 text-cyprus-900"
+                              }`}
+                            />
+                            <span className="font-mono text-[11px] text-sand-600 whitespace-nowrap">
+                              m ({hrsLabel})
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-sand-400 italic shrink-0">
+                            Not in term
+                          </span>
+                        )}
+                      </div>
+
+                      {isChecked && termSections.length > 0 && (
+                        <div className="mt-2 pt-2 border-t border-sand-200/80 space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-sand-700">
+                              Sections ({chosenSecSet.size} selected):
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {matchingGradeSecs.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSectionIdsByTerm((prev) => ({
+                                      ...prev,
+                                      [t.id]: Array.from(
+                                        new Set([
+                                          ...(prev[t.id] || []),
+                                          ...matchingGradeSecs.map((s) => s.id),
+                                        ])
+                                      ),
+                                    }))
+                                  }
+                                  className="text-[10px] font-semibold text-[#0F3D2E] hover:underline cursor-pointer"
+                                >
+                                  All G{gradeLevel}
+                                </button>
+                              )}
+                              {otherGradeSecs.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setShowOtherGradesByTerm((prev) => ({
+                                      ...prev,
+                                      [t.id]: !prev[t.id],
+                                    }))
+                                  }
+                                  className="text-[10px] font-semibold text-sand-600 hover:text-cyprus-900 cursor-pointer"
+                                >
+                                  {showOtherGrades ? "Hide other grades" : "+ Other grades"}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5">
+                            {visibleSections.map((sec) => {
+                              const secChecked = chosenSecSet.has(sec.id);
+                              const existingRef = initialTermLoadRefs.find(
+                                (l) => l.term_id === t.id && l.section_id === sec.id
+                              );
+                              const isLocked = Boolean(
+                                existingRef?.teacher_id || existingRef?.is_plotted
+                              );
+
+                              return (
+                                <label
+                                  key={sec.id}
+                                  htmlFor={`sub-term-${t.id}-sec-${sec.id}`}
+                                  title={
+                                    isLocked
+                                      ? "Already assigned to a teacher or plotted on Schedule Grid"
+                                      : `Include Grade ${sec.grade_level} - ${sec.section_name}`
+                                  }
+                                  className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors ${
+                                    isLocked
+                                      ? "bg-[#E6EFEA] border-[#B8CEC5] text-[#0F3D2E] cursor-not-allowed"
+                                      : secChecked
+                                        ? "bg-[#E6EFEA]/70 border-[#0F3D2E]/40 text-[#1C2420] cursor-pointer"
+                                        : "bg-sand-50 border-sand-200 text-sand-700 hover:bg-white cursor-pointer"
+                                  }`}
+                                >
+                                  <input
+                                    id={`sub-term-${t.id}-sec-${sec.id}`}
+                                    type="checkbox"
+                                    checked={secChecked}
+                                    disabled={isLocked}
+                                    onChange={() => toggleTermSection(t.id, sec.id)}
+                                    className="w-3.5 h-3.5 rounded accent-[#0F3D2E] shrink-0"
+                                  />
+                                  <span>
+                                    G{sec.grade_level} {sec.section_name}
+                                  </span>
+                                  {isLocked && (
+                                    <span className="text-[9px] font-bold uppercase text-[#0F3D2E]">
+                                      • Assigned
+                                    </span>
+                                  )}
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="pt-2 flex items-center gap-2">
             <input

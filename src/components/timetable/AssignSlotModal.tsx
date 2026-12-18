@@ -702,7 +702,7 @@ export const AssignSlotModal: React.FC<AssignSlotModalProps> = ({
             >
               {filteredLoads.map((load) => (
                 <option key={load.id} value={load.id}>
-                  {load.subject?.subject_name} ({load.subject?.subject_code}) — Section {load.section?.section_name} • {load.teacher?.full_name}
+                  {load.subject?.subject_name} ({load.subject?.subject_code}) — Section {load.section?.section_name} • {load.teacher?.full_name || "Unassigned / TBA"}
                 </option>
               ))}
             </select>

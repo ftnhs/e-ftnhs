@@ -212,6 +212,7 @@ export interface Subject {
   category: SubjectCategory;
   curriculum_version?: SubjectCurriculumVersion;
   minutes_per_week: number;
+  catalog_minutes_per_week?: number;
   requires_lab: boolean;
   created_at?: string;
 }
@@ -220,6 +221,7 @@ export interface TermSubject {
   id: string;
   term_id: string;
   subject_id: string;
+  minutes_per_week?: number | null;
   created_at?: string;
   subject?: Subject;
 }
@@ -287,7 +289,7 @@ export interface ResolvedTimeSlot extends TimeSlot {
 export interface TeacherSubjectLoad {
   id: string;
   term_id: string;
-  teacher_id: string;
+  teacher_id: string | null;
   subject_id: string;
   section_id: string;
   room_id?: string | null;
@@ -306,7 +308,7 @@ export interface TeacherSubjectLoad {
     email: string;
     department?: string | null;
     designation?: string | null;
-  };
+  } | null;
   subject?: Subject;
   section?: Section;
   room?: Room;
@@ -358,7 +360,7 @@ export interface TeacherLoadingSummary {
   loads: TeacherSubjectLoad[];
 }
 
-export type AssessmentType = "Diagnostic" | "Summative" | "Quarterly Exam" | "Formative";
+export type AssessmentType = "Diagnostic" | "Summative" | "Term Exam" | "Formative";
 export type GradingPeriod = "T1" | "T2" | "T3";
 export type AssessmentStatus = "Draft" | "Analyzed" | "Locked";
 export type DifficultyInterpretation = "Difficult" | "Average" | "Easy";

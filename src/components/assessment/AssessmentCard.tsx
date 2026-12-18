@@ -1,6 +1,6 @@
 import React from"react";
 import type { Assessment } from"../../types";
-import { formatGradingPeriod } from"../../services/statsEngine";
+import { formatAssessmentType, formatGradingPeriod } from"../../services/statsEngine";
 import {
   Calendar,
   Users,
@@ -58,7 +58,7 @@ export const AssessmentCard: React.FC<AssessmentCardProps> = ({
               {formatGradingPeriod(assessment.grading_period)}
             </span>
             <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sand-100 text-sand-800 border border-sand-200">
-              {assessment.assessment_type}
+              {formatAssessmentType(assessment.assessment_type)}
             </span>
           </div>
 

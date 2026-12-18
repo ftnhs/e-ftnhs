@@ -8,7 +8,11 @@ import type {
 } from"../../types";
 import { parseAssessmentFile, type ParsedAssessmentOutput } from"../../services/fileSanitizer";
 import { createAssessmentWithAnalysis } from"../../services/assessmentService";
-import { extractCompetencyFromQuestion } from"../../services/aiItemAnalysisService";
+import {
+  detectAssessmentMetadataFromUpload,
+  extractCompetencyFromQuestion,
+  type AIDetectedAssessmentMetadata,
+} from"../../services/aiItemAnalysisService";
 import { computePassingScore } from"../../services/statsEngine";
 import {
   UploadCloud,
@@ -55,21 +59,51 @@ export const AssessmentImportModal: React.FC<AssessmentImportModalProps> = ({
 
   const [file, setFile] = useState<File | null>(null);
   const [parsedData, setParsedData] = useState<ParsedAssessmentOutput | null>(null);
+  const [aiMeta, setAiMeta] = useState<AIDetectedAssessmentMetadata | null>(null);
   const [isParsing, setIsParsing] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Set defaults when opening
+  // Reset form when opening cleanly
   React.useEffect(() => {
     if (isOpen) {
-      if (subjects.length > 0 && subjects[0] && !subjectId) setSubjectId(subjects[0].id);
-      if (sections.length > 0 && sections[0] && !sectionId) setSectionId(sections[0].id);
+      setFile(null);
+      setParsedData(null);
+      setAiMeta(null);
+      setTitle("");
+      setSubjectId("");
+      setSectionId("");
+      setAssessmentType("Summative");
       setGradingPeriod(defaultGradingPeriod);
+      setTotalItems(20);
+      setTestDate(new Date().toISOString().split("T")[0] || "");
       setErrorMessage(null);
     }
-  }, [isOpen, subjects, sections, subjectId, sectionId, defaultGradingPeriod]);
+  }, [isOpen, defaultGradingPeriod]);
 
   if (!isOpen) return null;
+
+  const renderFieldStatusBadge = (
+    field?: { detected: boolean; reason?: string }
+  ) => {
+    if (!aiMeta || !field) return null;
+    return field.detected ? (
+      <span
+        title={field.reason}
+        className="ml-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#E6EFEA] text-[#0F3D2E] border border-[#B8CEC5]"
+      >
+        <Sparkles className="w-2.5 h-2.5" />
+        AI Detected
+      </span>
+    ) : (
+      <span
+        title={field.reason}
+        className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-200"
+      >
+        Manual Input
+      </span>
+    );
+  };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const uploaded = e.target.files?.[0];
@@ -82,21 +116,30 @@ export const AssessmentImportModal: React.FC<AssessmentImportModalProps> = ({
     try {
       const result = await parseAssessmentFile(uploaded);
       setParsedData(result);
-      if (result.totalItems > 0) {
-        setTotalItems(result.totalItems);
-      }
-      const upperName = uploaded.name.toUpperCase();
-      if (upperName.includes("TERM 1")) setGradingPeriod("T1");
-      else if (upperName.includes("TERM 2")) setGradingPeriod("T2");
-      else if (upperName.includes("TERM 3")) setGradingPeriod("T3");
-      if (!title) {
-        const cleanName = uploaded.name.replace(/\.[^/.]+$/,"");
-        setTitle(cleanName);
-      }
+
+      const todayIso = new Date().toISOString().split("T")[0] || "";
+      const detected = detectAssessmentMetadataFromUpload(
+        result,
+        uploaded.name,
+        subjects,
+        sections,
+        defaultGradingPeriod,
+        todayIso
+      );
+      setAiMeta(detected);
+
+      setTitle(detected.title.value);
+      setSubjectId(detected.subjectId.value);
+      setSectionId(detected.sectionId.value);
+      setAssessmentType(detected.assessmentType.value);
+      setGradingPeriod(detected.gradingPeriod.value);
+      setTestDate(detected.testDate.value);
+      setTotalItems(detected.totalItems.value);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message :"Failed to parse file.";
       setErrorMessage(msg);
       setParsedData(null);
+      setAiMeta(null);
     } finally {
       setIsParsing(false);
     }
@@ -228,23 +271,35 @@ export const AssessmentImportModal: React.FC<AssessmentImportModalProps> = ({
             </div>
           </div>
 
-          {/* Parsed File Preview Indicator */}
+          {/* Parsed File & AI Auto-Detection Banner */}
           {parsedData && (
-            <div className="p-3 rounded-xl bg-teal-50 border border-teal-200 text-xs flex items-center justify-between text-teal-900">
-              <div className="flex items-center gap-2">
-                <CheckCircle className="w-4 h-4 text-teal-600" />
-                <span>
-                  Detected: <strong>{parsedData.detectedFormat}</strong> ({parsedData.examinees.length} examinees, {parsedData.totalItems} items)
-                </span>
+            <div className="p-3.5 rounded-xl bg-teal-50 border border-teal-200 text-xs space-y-1 text-teal-950">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CheckCircle className="w-4 h-4 text-teal-700 shrink-0" />
+                  <span>
+                    Detected: <strong>{parsedData.detectedFormat}</strong> ({parsedData.examinees.length} examinees, {parsedData.totalItems} items)
+                  </span>
+                </div>
+                {aiMeta && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#0F3D2E] text-white shrink-0">
+                    AI Auto-Fill: {aiMeta.detectedCount}/7 fields
+                  </span>
+                )}
               </div>
-              <span className="text-[11px] font-semibold text-teal-700">Ready</span>
+              {aiMeta && (
+                <p className="text-[11px] text-teal-800">
+                  {aiMeta.summaryNote} Fields marked <strong>Manual Input</strong> were not found in the file—you may select or edit any detail below.
+                </p>
+              )}
             </div>
           )}
 
           {/* Title */}
           <div>
             <label htmlFor="assessment-title-input" className="block text-xs font-semibold text-cyprus-900 mb-1">
-              Assessment Title
+              <span>Assessment Title</span>
+              {renderFieldStatusBadge(aiMeta?.title)}
             </label>
             <input
               id="assessment-title-input"
@@ -252,7 +307,7 @@ export const AssessmentImportModal: React.FC<AssessmentImportModalProps> = ({
               required
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. First Quarter Summative Test in Science 7"
+              placeholder="e.g. Term 1 Summative Test in Science 7"
               className="w-full px-3.5 py-2.5 rounded-xl border border-sand-300 bg-white text-cyprus-900 text-xs focus:outline-hidden focus:ring-2 focus:ring-cyprus-700"
             />
           </div>
@@ -261,7 +316,8 @@ export const AssessmentImportModal: React.FC<AssessmentImportModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label htmlFor="assessment-subject-select" className="block text-xs font-semibold text-cyprus-900 mb-1">
-                Subject
+                <span>Subject</span>
+                {renderFieldStatusBadge(aiMeta?.subjectId)}
               </label>
               <select
                 id="assessment-subject-select"
@@ -269,6 +325,7 @@ export const AssessmentImportModal: React.FC<AssessmentImportModalProps> = ({
                 onChange={(e) => setSubjectId(e.target.value)}
                 className="w-full px-3 py-2.5 rounded-xl border border-sand-300 bg-white text-cyprus-900 text-xs focus:outline-hidden focus:ring-2 focus:ring-cyprus-700"
               >
+                <option value="">-- Select Subject (Manual Input / General) --</option>
                 {subjects.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.subject_name} ({s.subject_code})
@@ -279,7 +336,8 @@ export const AssessmentImportModal: React.FC<AssessmentImportModalProps> = ({
 
             <div>
               <label htmlFor="assessment-section-select" className="block text-xs font-semibold text-cyprus-900 mb-1">
-                Grade & Section
+                <span>Grade &amp; Section</span>
+                {renderFieldStatusBadge(aiMeta?.sectionId)}
               </label>
               <select
                 id="assessment-section-select"
@@ -287,6 +345,7 @@ export const AssessmentImportModal: React.FC<AssessmentImportModalProps> = ({
                 onChange={(e) => setSectionId(e.target.value)}
                 className="w-full px-3 py-2.5 rounded-xl border border-sand-300 bg-white text-cyprus-900 text-xs focus:outline-hidden focus:ring-2 focus:ring-cyprus-700"
               >
+                <option value="">-- Select Grade &amp; Section (Manual Input / All) --</option>
                 {sections.map((sec) => (
                   <option key={sec.id} value={sec.id}>
                     Grade {sec.grade_level} - {sec.section_name}
@@ -300,7 +359,8 @@ export const AssessmentImportModal: React.FC<AssessmentImportModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label htmlFor="assessment-type-select" className="block text-xs font-semibold text-cyprus-900 mb-1">
-                Assessment Type
+                <span>Assessment Type</span>
+                {renderFieldStatusBadge(aiMeta?.assessmentType)}
               </label>
               <select
                 id="assessment-type-select"
@@ -310,14 +370,15 @@ export const AssessmentImportModal: React.FC<AssessmentImportModalProps> = ({
               >
                 <option value="Summative">Summative Test</option>
                 <option value="Diagnostic">Diagnostic Test</option>
-                <option value="Quarterly Exam">Quarterly Exam</option>
+                <option value="Term Exam">Term Exam</option>
                 <option value="Formative">Formative Assessment</option>
               </select>
             </div>
 
             <div>
               <label htmlFor="assessment-period-select" className="block text-xs font-semibold text-cyprus-900 mb-1">
-                Grading Period
+                <span>Grading Period</span>
+                {renderFieldStatusBadge(aiMeta?.gradingPeriod)}
               </label>
               <select
                 id="assessment-period-select"
@@ -333,7 +394,8 @@ export const AssessmentImportModal: React.FC<AssessmentImportModalProps> = ({
 
             <div>
               <label htmlFor="assessment-date-input" className="block text-xs font-semibold text-cyprus-900 mb-1">
-                Test Date
+                <span>Test Date</span>
+                {renderFieldStatusBadge(aiMeta?.testDate)}
               </label>
               <input
                 id="assessment-date-input"
@@ -349,13 +411,14 @@ export const AssessmentImportModal: React.FC<AssessmentImportModalProps> = ({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label htmlFor="assessment-total-items-input" className="block text-xs font-semibold text-cyprus-900 mb-1">
-                Total Test Items
+                <span>Total Test Items</span>
+                {renderFieldStatusBadge(aiMeta?.totalItems)}
               </label>
               <input
                 id="assessment-total-items-input"
                 type="number"
                 min="1"
-                max="100"
+                max="200"
                 value={totalItems}
                 onChange={(e) => {
                   const val = Math.max(1, parseInt(e.target.value, 10) || 1);

@@ -187,7 +187,7 @@ dialog::backdrop {
 /* Print Layout Normalization (8.5in x 13in Folio default, plus A4 Landscape for SF9) */
 @page sf9-landscape {
   size: A4 landscape;
-  margin: 0.22in 0.28in;
+  margin: 0.28in 0.3in;
 }
 
 @media print {
@@ -198,7 +198,8 @@ dialog::backdrop {
 
   .sf9-print-page {
     page: sf9-landscape;
-    min-height: 7.55in;
+    min-height: 7.28in;
+    max-height: 7.4in;
     margin: 0 !important;
     display: flex !important;
     flex-direction: column;
