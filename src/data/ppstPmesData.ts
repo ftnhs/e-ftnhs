@@ -53,6 +53,7 @@ export interface PMESYearIndicatorEntry {
   suggestedMovs: string;
   movOptions?: string[];
   stageMovOverrides?: Partial<Record<PMESCotBracketId, string>>;
+  stageMovOptions?: Partial<Record<PMESCotBracketId, string[]>>;
 }
 
 export interface PMESYearSchedule {
@@ -750,17 +751,38 @@ export const PMES_YEAR_SCHEDULES: PMESYearSchedule[] = [
         strandCode: "1.1",
         type: "COI",
         isCoreRepeating: true,
-        suggestedMovs: "COT Rating Sheet / Inter-Observer Agreement Form",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+          "Reflection Journal (Annex A) with Implemented Lesson Plan / Evidence (if unobserved)",
+        ],
+        suggestedMovs:
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (or Reflection Journal Annex A if unobserved)",
       },
       {
         strandCode: "1.4",
         type: "COI",
         isCoreRepeating: true,
         dualFunctionBrackets: ["master_1_2"],
-        suggestedMovs: "COT Rating Sheet (Literacy & Numeracy Strategies)",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+          "Reflection Journal (Annex A) with Implemented Lesson Plan / Evidence (if unobserved)",
+        ],
+        suggestedMovs:
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (or Reflection Journal Annex A if unobserved)",
+        stageMovOptions: {
+          master_1_2: [
+            "Classroom Observation Tool (COT) Rating Sheet and proof of attendance of colleague/s",
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "Minutes of discussion on literacy and numeracy assessment/strategies",
+            "Minutes highlighting recommendations for refinement of strategies",
+            "Approved Action Plan on utilization/adoption of refined strategies",
+          ],
+        },
         stageMovOverrides: {
           master_1_2:
-            "COT Rating Sheet + Proof of Colleague Attendance & Mentoring MOV (PMCF /Minutes of Literacy-Numeracy Evaluation / Action Plan)",
+            "COT Rating Sheet + proof of attendance of colleague/s • Mentoring MOV: PMCF, Minutes of Literacy/Numeracy Evaluation Discussion, or Approved Action Plan",
         },
       },
       {
@@ -768,93 +790,209 @@ export const PMES_YEAR_SCHEDULES: PMESYearSchedule[] = [
         type: "COI",
         isCoreRepeating: true,
         dualFunctionBrackets: ["master_3_5"],
-        suggestedMovs: "COT Rating Sheet (Critical/Creative Thinking & HOTS)",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+          "Reflection Journal (Annex A) with Implemented Lesson Plan / Evidence (if unobserved)",
+        ],
+        suggestedMovs:
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (or Reflection Journal Annex A if unobserved)",
+        stageMovOptions: {
+          master_3_5: [
+            "Classroom Observation Tool (COT) Rating Sheet and proof of attendance of colleague/s",
+            "Minutes of discussion on teaching strategies with attendance sheet",
+            "Inventory of modified and expanded teaching strategies validated by the School Head",
+            "School/Division-Approved Innovation Paper on knowledge-sharing mechanism",
+            "M&E Report on sustained knowledge-sharing mechanism and collaborative culture",
+          ],
+        },
         stageMovOverrides: {
           master_3_5:
-            "COT Rating Sheet + Proof of Colleague Attendance & Mentoring MOV (Discussion Minutes / Innovation Paper / M&E Report on HOTS)",
+            "COT Rating Sheet + proof of attendance of colleague/s • Mentoring MOV: Discussion Minutes, Validated Strategy Inventory, Approved Innovation Paper, or M&E Report",
         },
       },
       {
         strandCode: "2.3",
         type: "COI",
         dualFunctionBrackets: ["master_1_2", "master_3_5"],
-        suggestedMovs: "COT Rating Sheet (Classroom Structure & Exploration Activities)",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+          "Reflection Journal (Annex A) with Implemented Lesson Plan / Evidence (if unobserved)",
+        ],
+        suggestedMovs:
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (Classroom Structure & Exploration Activities)",
       },
       {
         strandCode: "2.6",
         type: "COI",
         dualFunctionBrackets: ["master_3_5"],
-        suggestedMovs: "COT Rating Sheet (Positive & Non-Violent Discipline)",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+          "Reflection Journal (Annex A) with Implemented Lesson Plan / Evidence (if unobserved)",
+        ],
+        suggestedMovs:
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (Positive & Non-Violent Discipline)",
       },
       {
         strandCode: "3.1",
         type: "COI",
         dualFunctionBrackets: ["master_1_2", "master_3_5"],
-        suggestedMovs: "COT Rating Sheet (Differentiated Learning Tasks)",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+          "Reflection Journal (Annex A) with Implemented Lesson Plan / Evidence (if unobserved)",
+        ],
+        suggestedMovs:
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (Differentiated Learning Experiences)",
       },
       {
         strandCode: "4.1",
         type: "COI",
         dualFunctionBrackets: ["master_3_5"],
-        suggestedMovs: "COT Rating Sheet & Authentic Lesson Plan (DLL/DLP)",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+          "Reflection Journal (Annex A) with Implemented Lesson Plan / Evidence (if unobserved)",
+        ],
+        suggestedMovs:
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (Developmentally Sequenced Teaching & Learning)",
       },
       {
         strandCode: "4.4",
         type: "NCOI",
+        movOptions: [
+          "Proof/s of attendance in LAC sessions / meetings / collegial discussions",
+          "Learning journal reflecting on LAC / collegial discussions (with proof/s of attendance)",
+          "Accomplishment report / minutes of LAC sessions highlighting teacher's contribution",
+        ],
+        stageMovOptions: {
+          teacher_4_7: [
+            "Proof/s of attendance in LAC sessions / meetings / collegial discussions",
+            "Learning journal reflecting on LAC / collegial discussions (with proof/s of attendance)",
+            "Accomplishment report / minutes of LAC sessions highlighting teacher's contribution",
+            "Action plan for using teacher and learner feedback to enrich teaching practice",
+          ],
+          master_1_2: [
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "LAC session minutes / collegial review records of teacher and learner feedback",
+            "Facilitated feedback enrichment plan with colleagues",
+          ],
+          master_3_5: [
+            "Minutes / documentation of led professional discussions with colleagues",
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "Action plan & implementation review of teaching enrichment strategies",
+          ],
+        },
         suggestedMovs:
-          "Proof of Attendance / Minutes / Reflection Journal on LAC or Collegial Feedback Discussions",
+          "Proof of Attendance in LAC / Collegial Discussions • Learning Journal with Attendance • Accomplishment Report / Minutes of LAC Sessions",
         stageMovOverrides: {
           teacher_4_7:
-            "LAC / Collegial Discussion Minutes, Learning Journal, & Action Plan Applying Teacher/Learner Feedback",
+            "Proof of Attendance • Learning Journal • LAC Minutes / Accomplishment Report • Action Plan for Feedback Utilization",
           master_1_2:
-            "LAC Facilitation Minutes / Feedback Review Records with Colleagues & Enrichment Plan",
+            "PMCF • LAC Facilitation Minutes / Feedback Review Records • Facilitated Enrichment Plan with Colleagues",
           master_3_5:
-            "Leadership Records of Professional Discussions, Strategy Plans & Implementation Review with Colleagues",
+            "Led Professional Discussion Documentation • PMCF • Strategy Plans & Implementation Review with Colleagues",
         },
       },
       {
         strandCode: "4.5",
         type: "COI",
         dualFunctionBrackets: ["master_1_2", "master_3_5"],
-        suggestedMovs: "COT Rating Sheet & Teaching/Learning/ICT Resources",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+          "Reflection Journal (Annex A) with Implemented Lesson Plan / Evidence (if unobserved)",
+        ],
+        suggestedMovs:
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (Teaching & Learning Resources including ICT)",
       },
       {
         strandCode: "5.1",
         type: "COI",
         dualFunctionBrackets: ["master_1_2", "master_3_5"],
-        suggestedMovs: "COT Rating Sheet & Diagnostic/Formative/Summative Assessment Tools",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+          "Reflection Journal (Annex A) with Implemented Lesson Plan / Evidence (if unobserved)",
+        ],
+        suggestedMovs:
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (Diagnostic, Formative & Summative Assessment)",
       },
       {
         strandCode: "5.2",
         type: "NCOI",
+        movOptions: [
+          "Class Record",
+          "Test Result and Analysis",
+          "Remedial and Intervention Program Plan",
+          "Report on Remedial and Intervention Program",
+        ],
+        stageMovOptions: {
+          teacher_4_7: [
+            "Class Record",
+            "Test Result and Analysis",
+            "Remedial and Intervention Program Plan",
+            "Evaluated Report on Remedial and Intervention Program",
+          ],
+          master_1_2: [
+            "Collaborative attainment data interpretation records / LAC minutes",
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "Intervention monitoring and evaluation reports",
+          ],
+          master_3_5: [
+            "Performance Monitoring and Coaching Form (PMCF) / Mentoring records on attainment data",
+            "Minutes / workshop reports advising colleagues on learner attainment data analysis",
+            "Validated data-driven intervention/program evaluation reports",
+          ],
+        },
         suggestedMovs:
-          "E-Class Record / Test Results & Analysis / Remedial & Intervention Plan or Accomplishment Report",
+          "Class Record • Test Result and Analysis • Remedial and Intervention Program Plan • Report on Remedial and Intervention Program",
         stageMovOverrides: {
           teacher_4_7:
-            "Class Record / Attainment Data Analysis + Evaluated Remedial/Intervention Program Report",
+            "Class Record • Test Result and Analysis • Remedial/Intervention Plan • Evaluated Intervention Program Report",
           master_1_2:
-            "Collaborative Attainment Data Interpretation Records, PMCF & Intervention Monitoring Reports",
+            "Collaborative Attainment Data Interpretation Records • PMCF • Intervention Monitoring & Evaluation Reports",
           master_3_5:
-            "Mentoring Records (PMCF/Minutes/Workshop Reports) Advising Colleagues on Attainment Data Analysis",
+            "Mentoring Records (PMCF / Minutes / Workshop Reports) Advising Colleagues on Learner Attainment Data Analysis",
         },
       },
       {
         strandCode: "5.4",
         type: "NCOI",
+        movOptions: [
+          "Sample of corrected test paper with parent/guardian signature, date of receipt, and feedback",
+          "Narrative documentation / minutes of meetings with key stakeholders (PTA, SGC, SPT, CPC, etc.)",
+          "Report card (SF9) with parent/guardian signature and feedback supported by minutes of meeting",
+          "Communication log with key stakeholders (parents/guardians, co-teachers, LGU, etc.)",
+        ],
         suggestedMovs:
-          "Signed Test Papers / Parent-Teacher Conference Minutes / Signed SF9 Report Cards / Communication Log",
+          "Corrected Test Paper with Parent Signature & Feedback • Stakeholder Meeting Minutes (PTA/SGC/SPT/CPC) • Signed SF9 Report Cards with Minutes • Stakeholder Communication Log",
       },
       {
         strandCode: "7.1",
         type: "NCOI",
+        movOptions: [
+          "Annotated Lesson Plan describing application of learner-centered teaching philosophy",
+          "Annotated Activity Sheet describing application of learner-centered teaching philosophy",
+          "Annotated Visual Aids / Instructional Materials describing learner-centered teaching philosophy",
+          "Annotated Assessment Materials describing learner-centered teaching philosophy",
+        ],
         suggestedMovs:
-          "Lesson Plan, Activity Sheet, or Instructional Material Annotated with Learner-Centered Teaching Philosophy",
+          "Annotated Lesson Plan / Activity Sheet / Instructional Material / Assessment Material showing Learner-Centered Teaching Philosophy",
       },
       {
         strandCode: "7.5",
         type: "NCOI",
+        movOptions: [
+          "Certification from ICT Coordinator / School Head / e-SAT Focal Person",
+          "IPCRF-DP (Individual Development Plan)",
+          "Mid-Year Review Form (MRF)",
+          "Updated IPCRF-DP from Phase II",
+        ],
         suggestedMovs:
-          "e-SAT Certification, IPCRF Development Plan / IDP, Mid-Year Review Form & Updated Phase II PD Plan",
+          "e-SAT Certification • IPCRF-DP • Mid-Year Review Form (MRF) • Updated IPCRF-DP from Phase II",
       },
     ],
   },
@@ -873,139 +1011,279 @@ export const PMES_YEAR_SCHEDULES: PMESYearSchedule[] = [
         type: "COI",
         isCoreRepeating: true,
         movOptions: [
-          "Annotated DLL/DLP",
-          "COT Rating Sheet / Inter-Observer Agreement Form",
-          "Learning Materials showing integration of competencies",
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+          "Reflection Journal (Annex A) with Implemented Lesson Plan / Evidence (if unobserved)",
         ],
         suggestedMovs:
-          "Annotated DLL/DLP • COT Rating Sheet / Inter-Observer Agreement Form • Learning Materials showing integration of competencies",
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (or Reflection Journal Annex A if unobserved)",
       },
       {
         strandCode: "1.6",
         type: "COI",
         dualFunctionBrackets: ["master_1_2", "master_3_5"],
         movOptions: [
-          "Annotated Lesson Plan",
-          "Learning Resources in MTB / Filipino / English",
-          "COT Rating Sheet / Inter-Observer Agreement Form",
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+          "Reflection Journal (Annex A) with Implemented Lesson Plan / Evidence (if unobserved)",
         ],
+        stageMovOptions: {
+          master_1_2: [
+            "Classroom Observation Tool (COT) Rating Sheet and proof of attendance of colleague/s",
+            "Inter-Observer Agreement Form and proof of attendance of colleague/s",
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "LAC discussion records and outputs",
+            "Lesson plans, instructional materials, or teaching resources shared or developed with colleagues",
+            "Existing records or revised outputs demonstrating colleagues' application or refinement of language-use strategies",
+          ],
+          master_3_5: [
+            "Classroom Observation Tool (COT) Rating Sheet and proof of attendance of colleague/s",
+            "Inter-Observer Agreement Form and proof of attendance of colleague/s",
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "LAC, mentoring, coaching, or professional learning records demonstrating advocacy of language-use practices",
+            "Lesson plans, IMs, or outputs demonstrating colleagues' application or refinement of language-use practices",
+            "Records/summaries of colleagues' language-use practices with feedback & recommendations, or activity accomplishment reports",
+          ],
+        },
         suggestedMovs:
-          "Annotated Lesson Plan • Learning Resources in MTB / Filipino / English • COT Rating Sheet / Inter-Observer Agreement Form",
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (or Reflection Journal Annex A if unobserved)",
       },
       {
         strandCode: "2.1",
         type: "COI",
         dualFunctionBrackets: ["master_3_5"],
         movOptions: [
-          "Classroom Management Plan",
-          "Child Protection / Safety Documentation",
-          "Photos of Learning Environment",
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+          "Reflection Journal (Annex A) with Implemented Lesson Plan / Evidence (if unobserved)",
         ],
+        stageMovOptions: {
+          master_3_5: [
+            "Classroom Observation Tool (COT) Rating Sheet and proof of attendance of colleague/s",
+            "Inter-Observer Agreement Form and proof of attendance of colleague/s",
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "LAC, INSET, mentoring, or PD records demonstrating service as a resource person",
+            "Records of technical assistance, policy clarification, or guidance provided to colleagues",
+            "Monitoring/review outputs or documentation of improvements in colleagues' safe & secure environment practices",
+          ],
+        },
         suggestedMovs:
-          "Classroom Management Plan • Child Protection / Safety Documentation • Photos of Learning Environment",
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (or Reflection Journal Annex A if unobserved)",
       },
       {
         strandCode: "2.2",
         type: "COI",
         dualFunctionBrackets: ["master_3_5"],
         movOptions: [
-          "Behavior Monitoring Records",
-          "Positive Discipline / Behavior Support Documentation",
-          "Anecdotal Records",
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+          "Reflection Journal (Annex A) with Implemented Lesson Plan / Evidence (if unobserved)",
         ],
+        stageMovOptions: {
+          master_3_5: [
+            "Classroom Observation Tool (COT) Rating Sheet and proof of attendance of colleague/s",
+            "Inter-Observer Agreement Form and proof of attendance of colleague/s",
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "LAC, mentoring, coaching, or other professional learning records and outputs",
+            "Collaborative Workplace Application Plans (WAPs) or instructional improvement plans & implementation records",
+            "Lesson plans/IMs or accomplishment reports documenting advocacy & improvements in colleagues' fairness/respect/care practices",
+          ],
+        },
         suggestedMovs:
-          "Behavior Monitoring Records • Positive Discipline / Behavior Support Documentation • Anecdotal Records",
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (or Reflection Journal Annex A if unobserved)",
       },
       {
         strandCode: "3.2",
         type: "COI",
         isContextSpecific: true,
         movOptions: [
-          "Lesson Plans showing varied strategies",
-          "Learners' Outputs",
-          "COT Rating Sheet / Inter-Observer Agreement Form",
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+          "Reflection Journal (Annex A) with Implemented Lesson Plan / Evidence (if unobserved)",
         ],
         suggestedMovs:
-          "Lesson Plans showing varied strategies • Learners' Outputs • COT Rating Sheet / Inter-Observer Agreement Form",
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (Observed if no IP learners; otherwise 3.5 COT rating applies)",
       },
       {
         strandCode: "3.5",
         type: "COI",
         isContextSpecific: true,
         movOptions: [
-          "Localized / Indigenized Learning Materials",
-          "Lesson Plan Annotations",
-          "Photos / Samples of Culturally Relevant Activities",
+          "Annotated lesson plan from any class period/session highlighting possible teaching strategies for learners from indigenous groups",
+          "Classroom Observation Tool (COT) Rating Sheet (if class has learners from indigenous groups)",
+          "Inter-Observer Agreement Form (if class has learners from indigenous groups)",
         ],
+        stageMovOptions: {
+          master_1_2: [
+            "Classroom Observation Tool (COT) Rating Sheet and proof of attendance of colleague/s (if handling IP learners)",
+            "Annotated lesson plan from any class period/session highlighting possible teaching strategies for learners from indigenous groups",
+          ],
+          master_3_5: [
+            "Classroom Observation Tool (COT) Rating Sheet and proof of attendance of colleague/s (if handling IP learners)",
+            "Annotated lesson plan from any class period/session highlighting possible teaching strategies for learners from indigenous groups",
+          ],
+        },
         suggestedMovs:
-          "Localized / Indigenized Learning Materials • Lesson Plan Annotations • Photos / Samples of Culturally Relevant Activities",
+          "COT Rating Sheet / Inter-Observer Agreement Form (if with IP learners) OR Annotated Lesson Plan from any class period highlighting IP teaching strategies",
       },
       {
         strandCode: "4.2",
         type: "NCOI",
         movOptions: [
-          "DLL / DLP",
-          "Weekly Home Learning Plan",
-          "Curriculum Mapping / Learning Sequence",
+          "At least one (1) lesson plan (DLL / DLP / Lesson Exemplar) used in actual instruction showing competency-aligned learning outcomes",
+          "Related instructional materials / activity sheets showing learning outcomes",
         ],
+        stageMovOptions: {
+          master_1_2: [
+            "Lesson plans, learning outcomes, or instructional materials used in modeling",
+            "LAC discussion records and outputs",
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "Coaching records or professional discussion notes",
+            "Revised learning outcomes or planning outputs developed through collaboration with colleagues",
+          ],
+          master_3_5: [
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "LAC discussion records and outputs",
+            "Lesson plans or learning outcomes developed or refined with colleagues",
+            "Existing feedback, review records, or revised instructional planning outputs",
+          ],
+        },
         suggestedMovs:
-          "DLL / DLP • Weekly Home Learning Plan • Curriculum Mapping / Learning Sequence",
+          "At least one (1) Lesson Plan used in actual instruction, in any format, showing learning outcomes aligned with intended learning competencies",
       },
       {
         strandCode: "5.3",
         type: "COI",
         dualFunctionBrackets: ["master_3_5"],
         movOptions: [
-          "Checked Outputs with Feedback",
-          "Progress Monitoring Forms",
-          "Learner Reflection Sheets",
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+          "Reflection Journal (Annex A) with Implemented Lesson Plan / Evidence (if unobserved)",
         ],
+        stageMovOptions: {
+          master_3_5: [
+            "Classroom Observation Tool (COT) Rating Sheet and proof of attendance of colleague/s",
+            "Inter-Observer Agreement Form and proof of attendance of colleague/s",
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "Minutes of discussions, LAC, mentoring, or coaching records on learner feedback strategies",
+            "Lesson plans, assessment materials, or feedback samples demonstrating colleagues' application/refinement",
+            "Records of collaborative review, modification, or accomplishment records supporting colleagues' feedback practices",
+          ],
+        },
         suggestedMovs:
-          "Checked Outputs with Feedback • Progress Monitoring Forms • Learner Reflection Sheets",
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (or Reflection Journal Annex A if unobserved)",
       },
       {
         strandCode: "5.5",
         type: "NCOI",
         movOptions: [
-          "Item Analysis",
-          "Intervention Plan / Remedial Plan",
-          "Assessment Reports / Class Record Analysis",
+          "Assessment results and analysis (Item Analysis / Class Record Analysis)",
+          "Annotated or modified lesson plan",
+          "Reflection notes on assessment-informed instructional modifications",
+          "Learning intervention or program records showing the use of assessment data",
+          "LAC or professional learning community records/outputs",
         ],
+        stageMovOptions: {
+          master_1_2: [
+            "Assessment analysis records or collaborative planning outputs",
+            "LAC discussion records",
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "Lesson plans, intervention plans, or instructional materials developed or modified collaboratively",
+            "Learner progress records, subsequent assessment results, or existing reflection notes",
+          ],
+          master_3_5: [
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "LAC, mentoring, or collaborative assessment analysis records and outputs",
+            "Lesson plans, intervention plans, or instructional outputs developed and implemented with colleagues",
+            "Assessment results, learner progress records, and existing review or evaluation outputs",
+          ],
+        },
         suggestedMovs:
-          "Item Analysis • Intervention Plan / Remedial Plan • Assessment Reports / Class Record Analysis",
+          "Assessment results & analysis • Annotated/modified lesson plan • Reflection notes on instructional modifications • Learning intervention/program records",
       },
       {
         strandCode: "6.2",
         type: "NCOI",
         movOptions: [
-          "PTA / School Meeting Documentation",
-          "Parent Communication Logs",
-          "Certificates of Participation / Photos",
+          "Parent/guardian communication or conference records",
+          "Home visitation records",
+          "Stakeholder engagement or participation records (PTA / HPTA / SGC)",
+          "Records of collaborative activities or follow-up actions",
         ],
+        stageMovOptions: {
+          master_1_2: [
+            "LAC discussion records and outputs",
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "Stakeholder engagement plans, communication materials, or related outputs developed with colleagues",
+            "Records of colleagues' stakeholder engagement activities informed by guidance",
+            "Existing reflection notes, feedback, or revised engagement strategies",
+          ],
+          master_3_5: [
+            "Stakeholder engagement, coordination, or partnership plans (IS Plan, LAC Plan, FGD Plan)",
+            "Minutes of meetings, activity documentation, narrative or accomplishment reports",
+            "Stakeholder directory, network map, MOA/MOU, or partnership records",
+            "Records/outputs of collaborative initiatives with parents/guardians & wider school community",
+            "Stakeholder feedback, M&E results, or documentation of improved collaboration",
+          ],
+        },
         suggestedMovs:
-          "PTA / School Meeting Documentation • Parent Communication Logs • Certificates of Participation / Photos",
+          "Parent/guardian communication or conference records • Home visitation records • Stakeholder engagement/participation records • Collaborative activity or follow-up records",
       },
       {
         strandCode: "7.3",
         type: "NCOI",
         movOptions: [
-          "LAC Attendance",
-          "LAC Presentation Materials",
-          "Certificates / Meeting Minutes / Accomplishment Report",
+          "LAC or professional network records and outputs",
+          "Meeting notes or collaborative learning outputs showing knowledge sharing or contributions",
+          "Instructional resources or teaching practices shared with colleagues",
+          "Existing lesson plans, instructional outputs, or reflection notes demonstrating application of learning",
         ],
+        stageMovOptions: {
+          master_1_2: [
+            "LAC discussion records and outputs",
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "Shared instructional resources, presentations, or professional discussion outputs",
+            "Records of collaborative problem-solving or professional exchanges",
+            "Lesson plans, IMs, reflection notes, or outputs applying learning from professional networks",
+          ],
+          master_3_5: [
+            "Instructional Supervisory Plan (ISP) and accomplishment/implementation records",
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "Workplace Application Plan/Project (WAP) and implementation/review outputs",
+            "Research, innovation, or professional learning outputs developed/applied through networks",
+            "Records of professional network engagement, collaborative activities, or knowledge sharing",
+          ],
+        },
         suggestedMovs:
-          "LAC Attendance • LAC Presentation Materials • Certificates / Meeting Minutes / Accomplishment Report",
+          "LAC or professional network records/outputs • Meeting notes/collaborative outputs • Shared instructional resources/practices • Lesson plans/outputs/reflections applying shared learning",
       },
       {
         strandCode: "7.4",
         type: "NCOI",
         movOptions: [
-          "Individual Development Plan (IDP)",
-          "Professional Development Plan (PDP)",
-          "Reflection Journal / Learning Action Plan",
+          "Updated Individual Development Plan (IDP)",
+          "Existing reflection notes supporting development needs",
+          "Professional learning records (LAC / INSET / Training)",
+          "Self-assessment results (e-SAT)",
         ],
+        stageMovOptions: {
+          master_1_2: [
+            "LAC discussion records and outputs",
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "Professional learning plans or activities informed by identified learning needs",
+            "Existing reflection notes, professional discussion summaries, or feedback records",
+            "Revised lesson plans, IMs, or outputs applying insights from reflection & learning",
+          ],
+          master_3_5: [
+            "Plans and accomplishment reports of collaborative evaluation or PD activities",
+            "Summaries of evaluation findings, identified PD needs, and recommendations",
+            "Professional development plans, target-setting outputs, or implementation records",
+            "Performance Monitoring and Coaching Form (PMCF)",
+            "LAC, mentoring, coaching, or collaborative professional learning records and outputs",
+          ],
+        },
         suggestedMovs:
-          "Individual Development Plan (IDP) • Professional Development Plan (PDP) • Reflection Journal / Learning Action Plan",
+          "Updated Individual Development Plan (IDP), supported by existing reflection notes, professional learning records, or e-SAT self-assessment results",
       },
     ],
   },
@@ -1021,78 +1299,168 @@ export const PMES_YEAR_SCHEDULES: PMESYearSchedule[] = [
         strandCode: "1.1",
         type: "COI",
         isCoreRepeating: true,
-        suggestedMovs: "COT Rating Sheet & Inter-Observer Agreement Form",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+        ],
+        suggestedMovs: "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form",
       },
       {
         strandCode: "1.2",
         type: "NCOI",
-        suggestedMovs: "Action Research / Research-Based Pedagogy Application & Reflection Notes",
+        movOptions: [
+          "Annotated Lesson Plan (DLL/DLP/WHLP/Lesson Exemplar) showing research-based pedagogy",
+          "Annotated Activity Sheet showing research-based principles",
+          "Annotated Assessment Materials showing research-based pedagogy",
+          "Action Research / Research-Based Practice Reflection Brief",
+        ],
+        stageMovOptions: {
+          master_1_2: [
+            "Action research / collaborative research application report with colleagues",
+            "LAC discussion minutes & outputs on research-based pedagogy",
+            "Performance Monitoring and Coaching Form (PMCF)",
+          ],
+          master_3_5: [
+            "School/Division-approved Research Paper or Innovation Output led with colleagues",
+            "LAC / Research Colloquium facilitation records and attendance",
+            "M&E Report on advancement of research-based teaching practices",
+          ],
+        },
+        suggestedMovs:
+          "Annotated Lesson Plan / Activity Sheet / Assessment Materials showing Research-Based Pedagogy • Action Research Brief",
       },
       {
         strandCode: "1.3",
         type: "COI",
         dualFunctionBrackets: ["master_3_5"],
-        suggestedMovs: "COT Rating Sheet (Positive Use of ICT in Instruction)",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+        ],
+        suggestedMovs:
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (Positive Use of ICT)",
       },
       {
         strandCode: "1.4",
         type: "COI",
         isCoreRepeating: true,
-        suggestedMovs: "COT Rating Sheet (Literacy & Numeracy Teaching Strategies)",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+        ],
+        suggestedMovs:
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (Literacy & Numeracy Strategies)",
       },
       {
         strandCode: "1.7",
         type: "COI",
-        suggestedMovs: "COT Rating Sheet (Verbal & Non-Verbal Classroom Communication)",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+        ],
+        suggestedMovs:
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (Classroom Communication Strategies)",
       },
       {
         strandCode: "2.4",
         type: "COI",
         dualFunctionBrackets: ["master_1_2", "master_3_5"],
-        suggestedMovs: "COT Rating Sheet (Supportive & Collaborative Learning Environment)",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+        ],
+        suggestedMovs:
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (Support for Learner Participation)",
       },
       {
         strandCode: "2.5",
         type: "COI",
         dualFunctionBrackets: ["master_1_2", "master_3_5"],
-        suggestedMovs: "COT Rating Sheet (Purposive & Self-Directed Learning)",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+        ],
+        suggestedMovs:
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (Promotion of Purposive Learning)",
       },
       {
         strandCode: "3.3",
         type: "COI",
         dualFunctionBrackets: ["master_1_2", "master_3_5"],
-        suggestedMovs: "COT Rating Sheet (Learners with Disabilities, Giftedness & Talents)",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+        ],
+        suggestedMovs:
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (Learners with Disabilities, Giftedness & Talents)",
       },
       {
         strandCode: "3.4",
         type: "COI",
         dualFunctionBrackets: ["master_1_2"],
-        suggestedMovs: "COT Rating Sheet / Adapted Instruction for Learners in Difficult Circumstances",
+        movOptions: [
+          "Classroom Observation Tool (COT) Rating Sheet",
+          "Inter-Observer Agreement Form",
+        ],
+        suggestedMovs:
+          "Classroom Observation Tool (COT) Rating Sheet or Inter-Observer Agreement Form (Learners in Difficult Circumstances)",
       },
       {
         strandCode: "4.3",
         type: "NCOI",
-        suggestedMovs: "Adapted / Contextualized Learning Program Documentation & Evaluation",
+        movOptions: [
+          "Proof of implementation of learning programs (progress / accomplishment report)",
+          "Proof of contextualization, localization, and indigenization of learning programs",
+          "Proof of adaptation of learning programs (progress / accomplishment report)",
+          "Action plan / activity proposal / activity matrix for adapted learning programs",
+        ],
+        suggestedMovs:
+          "Proof of Implementation / Contextualization / Adaptation of Learning Programs (Progress or Accomplishment Report) • Action Plan / Activity Matrix",
       },
       {
         strandCode: "6.1",
         type: "NCOI",
-        suggestedMovs: "Contextualized Lesson Plans / Community-Responsive Learning Environment Records",
+        movOptions: [
+          "Communication letter on a program/project/activity responsive to community contexts",
+          "Minutes of consultative / community stakeholders' meeting",
+          "Program/project/activity plan responsive to community contexts",
+          "Accomplishment report of community-responsive program/project/activity",
+        ],
+        suggestedMovs:
+          "Communication Letter • Consultative/Stakeholders' Meeting Minutes • Program/Project Plan • Accomplishment Report on Community-Responsive Learning",
       },
       {
         strandCode: "6.3",
         type: "NCOI",
-        suggestedMovs: "Regular Practice Review & Code of Ethics Reflection Records",
+        movOptions: [
+          "Annotated evidence of practice aligned with Code of Ethics & teaching laws/regulations",
+          "LAC session minutes or certificate on Code of Ethics / professional laws",
+          "Self-reflection notes / IDP entries grounded in professional ethics and laws",
+        ],
+        suggestedMovs:
+          "Annotated Evidence Aligned with Code of Ethics • LAC Minutes / Ethics Training Record • Ethics Self-Reflection Notes",
       },
       {
         strandCode: "6.4",
         type: "NCOI",
-        suggestedMovs: "School Policy Compliance & Harmonious Stakeholder Engagement Records",
+        movOptions: [
+          "Proof of participation in school-community partnership implementing school policy/procedure",
+          "Minutes of parent-teacher conference / stakeholders' meeting on school policy with attendance",
+          "Accomplishment report detailing implementation of school policies and procedures",
+        ],
+        suggestedMovs:
+          "Proof of Participation in Policy Partnership • Stakeholder/PTC Meeting Minutes with Attendance • School Policy Implementation Accomplishment Report",
       },
       {
         strandCode: "7.2",
         type: "NCOI",
-        suggestedMovs: "Peer/Learner Feedback & Professional Dignity/Integrity Evidence",
+        movOptions: [
+          "Reflection / journal entry highlighting practices upholding dignity of teaching",
+          "Performance Monitoring and Coaching Form (PMCF) / Annotated evidence of practice",
+          "Documented feedback, commendation, or testimonial from superiors, colleagues, learners, or parents",
+        ],
+        suggestedMovs:
+          "Dignity of Teaching Reflection Journal • PMCF / Annotated Evidence • Documented Feedback / Commendations from Stakeholders",
       },
     ],
   },
@@ -1393,29 +1761,38 @@ export function getPmesIndicatorsForBracket(
     const fullCode = formatIndicatorCode(entry.strandCode, bracket.indicatorSuffix);
     const isDualFunction = Boolean(entry.dualFunctionBrackets?.includes(bracketId));
 
-    const baseOptions = entry.movOptions
-      ? [...entry.movOptions]
-      : [entry.stageMovOverrides?.[bracketId] || entry.suggestedMovs];
+    const stageSpecificOpts = entry.stageMovOptions?.[bracketId];
+    let baseOptions = stageSpecificOpts
+      ? [...stageSpecificOpts]
+      : entry.movOptions
+        ? [...entry.movOptions]
+        : [entry.stageMovOverrides?.[bracketId] || entry.suggestedMovs];
 
     let movText = entry.stageMovOverrides?.[bracketId] || entry.suggestedMovs;
-    if (entry.type === "COI" && isMasterTeacher && !entry.stageMovOverrides?.[bracketId]) {
-      const colleagueExtra = "Proof of Attendance of Colleague/s";
+    if (stageSpecificOpts && !entry.stageMovOverrides?.[bracketId]) {
+      movText = stageSpecificOpts.join(" • ");
+    } else if (
+      entry.type === "COI" &&
+      isMasterTeacher &&
+      !entry.stageMovOverrides?.[bracketId] &&
+      !stageSpecificOpts
+    ) {
+      baseOptions = baseOptions.map((opt) =>
+        /^(Classroom Observation Tool \(COT\) Rating Sheet|Inter-Observer Agreement Form)$/i.test(
+          opt.trim()
+        )
+          ? `${opt} and proof of attendance of colleague/s`
+          : opt
+      );
       if (!baseOptions.some((o) => o.toLowerCase().includes("colleague"))) {
-        baseOptions.push(colleagueExtra);
+        baseOptions.unshift(
+          "Classroom Observation Tool (COT) Rating Sheet and proof of attendance of colleague/s"
+        );
       }
-      if (isDualFunction) {
-        const mentorExtra = "Mentoring/Coaching MOV (PMCF / LAC Records / Shared Materials)";
-        if (!baseOptions.some((o) => o.toLowerCase().includes("mentoring"))) {
-          baseOptions.push(mentorExtra);
-        }
+      if (isDualFunction && !baseOptions.some((o) => o.toLowerCase().includes("pmcf"))) {
+        baseOptions.push("Performance Monitoring and Coaching Form (PMCF) / LAC Mentoring Records");
       }
-      const hasCotOption = baseOptions.some((o) => o.toLowerCase().includes("cot rating sheet"));
-      const prefix = hasCotOption
-        ? "Includes Proof of Attendance of Colleague/s"
-        : "COT Rating Sheet + Proof of Attendance of Colleague/s";
-      movText = `${baseOptions.join(" • ")} (${prefix}${
-        isDualFunction ? " + Mentoring/Coaching MOV" : ""
-      })`;
+      movText = baseOptions.join(" • ");
     }
 
     return {
