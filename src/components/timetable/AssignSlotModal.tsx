@@ -93,6 +93,7 @@ export const AssignSlotModal: React.FC<AssignSlotModalProps> = ({
   const [isCustomRoom, setIsCustomRoom] = useState<boolean>(false);
   const [customRoomNumber, setCustomRoomNumber] = useState<string>("");
   const [hasManualRoomEdit, setHasManualRoomEdit] = useState<boolean>(false);
+  const [isOverLimitConfirmOpen, setIsOverLimitConfirmOpen] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -117,6 +118,21 @@ export const AssignSlotModal: React.FC<AssignSlotModalProps> = ({
   const activeGuestSection = useMemo(() => {
     return sections.find((s) => s.id === guestSectionId) || null;
   }, [sections, guestSectionId]);
+
+  const guestGradeSubjects = useMemo(() => {
+    if (!activeGuestSection) return subjects;
+    const filtered = subjects.filter((s) => s.grade_level === activeGuestSection.grade_level);
+    return filtered.length > 0 ? filtered : subjects;
+  }, [subjects, activeGuestSection]);
+
+  const knownGuestInstructors = useMemo(() => {
+    const names = new Set<string>();
+    for (const entry of existingEntries) {
+      const n = entry.guest_instructor_name?.trim();
+      if (n) names.add(n);
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [existingEntries]);
 
   // Always resolve full section metadata (including section.room) from sections list
   const targetSection = useMemo(() => {
@@ -192,11 +208,89 @@ export const AssignSlotModal: React.FC<AssignSlotModalProps> = ({
     );
   }, [activeLoad, assignmentMode, existingEntries, timeSlots, timeSlotOverrides, sections]);
 
+  const weeklyQuotaInfo = useMemo(() => {
+    if (!targetSection || !activeSubject || !selectedSlot) return null;
+
+    let currentSectionSubjectMinutes = 0;
+    let currentSectionSubjectSlots = 0;
+    for (const entry of existingEntries) {
+      if (entry.section_id === targetSection.id && entry.subject_id === activeSubject.id) {
+        currentSectionSubjectSlots += 1;
+        currentSectionSubjectMinutes += resolveScheduleEntryTime(
+          entry,
+          timeSlots,
+          timeSlotOverrides,
+          sections
+        ).duration_minutes;
+      }
+    }
+
+    const basePlotted =
+      assignmentMode === "load" && activeLoadStats
+        ? Math.max(activeLoadStats.plottedMinutes, currentSectionSubjectMinutes)
+        : currentSectionSubjectMinutes;
+    const baseSlots =
+      assignmentMode === "load" && activeLoadStats
+        ? Math.max(activeLoadStats.slotCount, currentSectionSubjectSlots)
+        : currentSectionSubjectSlots;
+
+    const slotDur = computedDurationMinutes > 0 ? computedDurationMinutes : defaultDurationMinutes;
+    const previousDur =
+      isEditing &&
+      editingEntry &&
+      editingEntry.section_id === targetSection.id &&
+      editingEntry.subject_id === activeSubject.id
+        ? resolveScheduleEntryTime(editingEntry, timeSlots, timeSlotOverrides, sections)
+            .duration_minutes
+        : 0;
+
+    const projectedMinutes = Math.max(0, basePlotted - previousDur + slotDur);
+    const requiredMinutes =
+      assignmentMode === "load" && activeLoad
+        ? activeLoad.target_minutes_weekly ||
+          activeSubject.minutes_per_week ||
+          activeLoad.teaching_minutes_weekly ||
+          0
+        : activeSubject.minutes_per_week || 0;
+
+    const overMinutes =
+      requiredMinutes > 0 && projectedMinutes > requiredMinutes
+        ? projectedMinutes - requiredMinutes
+        : 0;
+
+    return {
+      currentPlottedMinutes: basePlotted,
+      currentSlotCount: baseSlots,
+      slotDurationMinutes: slotDur,
+      previousDurationMinutes: previousDur,
+      projectedMinutes,
+      requiredMinutes,
+      overMinutes,
+      isOverAssigned: overMinutes > 0,
+    };
+  }, [
+    targetSection,
+    activeSubject,
+    selectedSlot,
+    existingEntries,
+    timeSlots,
+    timeSlotOverrides,
+    sections,
+    assignmentMode,
+    activeLoadStats,
+    activeLoad,
+    computedDurationMinutes,
+    defaultDurationMinutes,
+    isEditing,
+    editingEntry,
+  ]);
+
   // Initialize form state when modal opens (supports both new slot and editing an existing slot)
   React.useEffect(() => {
     if (!isOpen) return;
 
     setErrorMessage(null);
+    setIsOverLimitConfirmOpen(false);
     setIsCustomRoom(false);
     setCustomRoomNumber("");
 
@@ -239,7 +333,11 @@ export const AssignSlotModal: React.FC<AssignSlotModalProps> = ({
 
     const nextGuestSectionId = preselectedSectionId || sections[0]?.id || "";
     setGuestSectionId(nextGuestSectionId);
-    const nextGuestSubjectId = subjects[0]?.id || "";
+    const nextGuestSecObj = sections.find((s) => s.id === nextGuestSectionId) || null;
+    const nextGuestSubjectId =
+      subjects.find((s) => !nextGuestSecObj || s.grade_level === nextGuestSecObj.grade_level)?.id ||
+      subjects[0]?.id ||
+      "";
     setGuestSubjectId(nextGuestSubjectId);
     setGuestInstructorName("");
 
@@ -388,38 +486,7 @@ export const AssignSlotModal: React.FC<AssignSlotModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!timeSlotId) {
-      setErrorMessage("Please select an academic time slot.");
-      return;
-    }
-
-    if (assignmentMode === "guest") {
-      if (!activeGuestSection || !guestSubjectId || !guestInstructorName.trim()) {
-        setErrorMessage("Please select a section, subject, and enter the guest instructor's name.");
-        return;
-      }
-    } else if (!activeLoad) {
-      setErrorMessage("Please select a teacher subject load.");
-      return;
-    }
-
-    if (isCustomRoom && !customRoomNumber.trim()) {
-      setErrorMessage("Please enter a room number or switch back to the room list.");
-      return;
-    }
-
-    if (isTimeRangeInvalid) {
-      setErrorMessage("Time Finish must be later than Time Start.");
-      return;
-    }
-
-    if (activeConflicts.length > 0) {
-      setErrorMessage("Cannot save schedule: hard collision detected. Please adjust slot or room.");
-      return;
-    }
-
+  const executeSave = async () => {
     setIsSubmitting(true);
     setErrorMessage(null);
 
@@ -481,7 +548,7 @@ export const AssignSlotModal: React.FC<AssignSlotModalProps> = ({
           editingEntry.id,
           payload,
           existingEntries,
-          { timeSlots, timeSlotOverrides, sections }
+          { timeSlots, timeSlotOverrides, sections, allowConflicts: true }
         );
 
         if (!result.success || !result.data) {
@@ -497,26 +564,69 @@ export const AssignSlotModal: React.FC<AssignSlotModalProps> = ({
       const result = await createScheduleEntry(
         payload,
         existingEntries,
-        { timeSlots, timeSlotOverrides, sections }
+        { timeSlots, timeSlotOverrides, sections, allowConflicts: true }
       );
 
       if (!result.success || !result.data) {
-        setErrorMessage(result.error ||"Failed to schedule slot.");
+        setErrorMessage(result.error || "Failed to schedule slot.");
         return;
       }
 
       onSlotScheduled(result.data);
       onClose();
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message :"Error saving schedule entry.";
+      const msg = err instanceof Error ? err.message : "Error saving schedule entry.";
       setErrorMessage(msg);
     } finally {
       setIsSubmitting(false);
+      setIsOverLimitConfirmOpen(false);
     }
   };
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!timeSlotId) {
+      setErrorMessage("Please select an academic time slot.");
+      return;
+    }
+
+    if (assignmentMode === "guest") {
+      if (!activeGuestSection || !guestSubjectId || !guestInstructorName.trim()) {
+        setErrorMessage("Please select a section, subject, and enter the guest instructor's name.");
+        return;
+      }
+    } else if (!activeLoad) {
+      setErrorMessage("Please select a teacher subject load.");
+      return;
+    }
+
+    if (isCustomRoom && !customRoomNumber.trim()) {
+      setErrorMessage("Please enter a room number or switch back to the room list.");
+      return;
+    }
+
+    if (isTimeRangeInvalid) {
+      setErrorMessage("Time Finish must be later than Time Start.");
+      return;
+    }
+
+    // Pop up confirmation when this assignment pushes weekly time over the subject's set required minutes
+    const shouldWarnOverLimit = Boolean(
+      weeklyQuotaInfo?.isOverAssigned &&
+        (!isEditing ||
+          weeklyQuotaInfo.projectedMinutes > weeklyQuotaInfo.currentPlottedMinutes ||
+          weeklyQuotaInfo.slotDurationMinutes > weeklyQuotaInfo.previousDurationMinutes)
+    );
+    if (shouldWarnOverLimit) {
+      setIsOverLimitConfirmOpen(true);
+      return;
+    }
+
+    await executeSave();
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
       {/* Backdrop */}
       <div
         className="fixed inset-0 bg-cyprus-950/60 backdrop-blur-xs transition-opacity"
@@ -529,7 +639,7 @@ export const AssignSlotModal: React.FC<AssignSlotModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="assign-slot-title"
-        className="relative bg-white w-full max-w-lg rounded-2xl border border-sand-200 shadow-2xl p-6 overflow-hidden space-y-5 transition-colors z-10"
+        className="relative bg-white w-full max-w-lg rounded-2xl border border-sand-200 shadow-2xl p-6 max-h-[90vh] overflow-y-auto space-y-5 transition-colors z-10"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-sand-200 pb-3">
@@ -561,21 +671,30 @@ export const AssignSlotModal: React.FC<AssignSlotModalProps> = ({
           </button>
         </div>
 
-        {/* Conflict Alert (Real-time warning) */}
+        {/* Conflict Alert (Non-blocking warning with exact conflict details) */}
         {activeConflicts.length > 0 && (
           <div
             role="alert"
-            className="p-3 bg-crimson-50 border border-crimson-300 rounded-xl space-y-1"
+            className="p-3 bg-amber-50 border border-amber-300 rounded-xl space-y-1.5"
           >
-            <div className="flex items-center gap-2 text-crimson-800 font-bold text-xs">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-crimson-600" />
-              <span>Hard Constraint Collision Detected!</span>
+            <div className="flex items-center gap-2 text-amber-900 font-bold text-xs">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-700" />
+              <span>
+                Time Conflict Noted ({activeConflicts.length}{" "}
+                {activeConflicts.length === 1 ? "overlap" : "overlaps"}) — Still Allowed to Save
+              </span>
             </div>
-            {activeConflicts.map((c, i) => (
-              <p key={i} className="text-[11px] text-crimson-700 pl-6 leading-tight">
-                • {c.message}
-              </p>
-            ))}
+            <div className="space-y-1 pl-6">
+              {activeConflicts.map((c, i) => (
+                <p key={i} className="text-[11px] text-amber-900 leading-snug">
+                  • {c.message}
+                </p>
+              ))}
+            </div>
+            <p className="text-[10px] text-amber-800 pl-6">
+              Saving will place this class on the grid and display a conflict note referencing the
+              overlapping schedule above.
+            </p>
           </div>
         )}
 
@@ -630,7 +749,21 @@ export const AssignSlotModal: React.FC<AssignSlotModalProps> = ({
                   <select
                     id="guest-section-select"
                     value={guestSectionId}
-                    onChange={(e) => setGuestSectionId(e.target.value)}
+                    onChange={(e) => {
+                      const nextSecId = e.target.value;
+                      setGuestSectionId(nextSecId);
+                      const nextSecObj = sections.find((s) => s.id === nextSecId) || null;
+                      const matchingSubjects = nextSecObj
+                        ? subjects.filter((s) => s.grade_level === nextSecObj.grade_level)
+                        : subjects;
+                      const firstMatching = matchingSubjects[0];
+                      if (
+                        firstMatching &&
+                        !matchingSubjects.some((s) => s.id === guestSubjectId)
+                      ) {
+                        setGuestSubjectId(firstMatching.id);
+                      }
+                    }}
                     required
                     className="w-full py-2 px-3 rounded-xl border border-sand-300 bg-white text-xs sm:text-sm text-cyprus-900"
                   >
@@ -655,34 +788,74 @@ export const AssignSlotModal: React.FC<AssignSlotModalProps> = ({
                     required
                     className="w-full py-2 px-3 rounded-xl border border-sand-300 bg-white text-xs sm:text-sm text-cyprus-900"
                   >
-                    {subjects
-                      .filter(
-                        (s) => !activeGuestSection || s.grade_level === activeGuestSection.grade_level
-                      )
-                      .map((sub) => (
-                        <option key={sub.id} value={sub.id}>
-                          {sub.subject_code} — {sub.subject_name}
-                        </option>
-                      ))}
+                    {guestGradeSubjects.map((sub) => (
+                      <option key={sub.id} value={sub.id}>
+                        {sub.subject_code} — {sub.subject_name}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
               <div>
-                <label
-                  htmlFor="guest-instructor-input"
-                  className="block text-xs font-semibold text-cyprus-900 mb-1"
-                >
-                  Guest / Volunteer Instructor Name
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label
+                    htmlFor="guest-instructor-input"
+                    className="block text-xs font-semibold text-cyprus-900"
+                  >
+                    Guest / Volunteer Instructor Name
+                  </label>
+                  {!guestInstructorName.trim() && (
+                    <span className="text-[10px] font-semibold text-amber-700">
+                      Required to save
+                    </span>
+                  )}
+                </div>
                 <input
                   id="guest-instructor-input"
                   type="text"
+                  list="known-guest-instructors-list"
                   value={guestInstructorName}
-                  onChange={(e) => setGuestInstructorName(e.target.value)}
-                  placeholder="e.g., F. Narisma"
+                  onChange={(e) => {
+                    setGuestInstructorName(e.target.value);
+                    if (errorMessage) setErrorMessage(null);
+                  }}
+                  placeholder="Enter name (e.g., F. Narisma)"
                   required
-                  className="w-full py-2 px-3 rounded-xl border border-sand-300 bg-white text-xs sm:text-sm text-cyprus-900"
+                  className={`w-full py-2 px-3 rounded-xl border bg-white text-xs sm:text-sm text-cyprus-900 ${
+                    !guestInstructorName.trim()
+                      ? "border-amber-400 focus-visible:ring-2 focus-visible:ring-amber-500"
+                      : "border-sand-300"
+                  }`}
                 />
+                {knownGuestInstructors.length > 0 && (
+                  <>
+                    <datalist id="known-guest-instructors-list">
+                      {knownGuestInstructors.map((name) => (
+                        <option key={name} value={name} />
+                      ))}
+                    </datalist>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                      <span className="text-[10px] text-sand-500">Quick select:</span>
+                      {knownGuestInstructors.slice(0, 5).map((name) => (
+                        <button
+                          key={name}
+                          type="button"
+                          onClick={() => {
+                            setGuestInstructorName(name);
+                            if (errorMessage) setErrorMessage(null);
+                          }}
+                          className={`px-2 py-0.5 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
+                            guestInstructorName.trim() === name
+                              ? "bg-[#0F3D2E] text-white border-[#0F3D2E]"
+                              : "bg-sand-50 text-cyprus-900 border-sand-300 hover:bg-[#E6EFEA]"
+                          }`}
+                        >
+                          {name}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           ) : (
@@ -711,38 +884,34 @@ export const AssignSlotModal: React.FC<AssignSlotModalProps> = ({
                 No teacher subject loads found for this filter. Please assign a load first in the Faculty Loading desk.
               </span>
             )}
-            {activeLoadStats && selectedSlot && (
-              <div className="mt-1.5 px-3 py-1.5 rounded-lg bg-[#F2F7F4] border border-[#B8CEC5] text-[11px] text-[#0F3D2E] font-medium">
-                {(() => {
-                  const slotDur = computedDurationMinutes > 0 ? computedDurationMinutes : defaultDurationMinutes;
-                  const previousDur =
-                    isEditing && editingEntry
-                      ? resolveScheduleEntryTime(editingEntry, timeSlots, timeSlotOverrides, sections)
-                          .duration_minutes
-                      : 0;
-                  const projected = activeLoadStats.plottedMinutes - previousDur + slotDur;
-                  return (
-                    <>
-                      Plotted weekly total: <strong>{activeLoadStats.plottedMinutes} mins</strong> ({activeLoadStats.slotCount}{" "}
-                      {activeLoadStats.slotCount === 1 ? "slot" : "slots"}) →{" "}
-                      {isEditing ? "after update" : `after adding +${slotDur}m`}:{" "}
-                      <strong>{projected} mins/wk</strong>
-                      {(() => {
-                        const requiredMins =
-                          activeLoad?.target_minutes_weekly ||
-                          activeLoad?.teaching_minutes_weekly ||
-                          activeLoad?.subject?.minutes_per_week ||
-                          0;
-                        return requiredMins > 0 ? (
-                          <span className="text-[#5C6660]">
-                            {" "}
-                            / {requiredMins}m required
-                          </span>
-                        ) : null;
-                      })()}
-                    </>
-                  );
-                })()}
+            {weeklyQuotaInfo && (
+              <div
+                className={`mt-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-medium ${
+                  weeklyQuotaInfo.isOverAssigned
+                    ? "bg-[#FBECEF] border-[#F3B8C2] text-[#9E1B32]"
+                    : "bg-[#F2F7F4] border-[#B8CEC5] text-[#0F3D2E]"
+                }`}
+              >
+                Plotted weekly total: <strong>{weeklyQuotaInfo.currentPlottedMinutes} mins</strong> (
+                {weeklyQuotaInfo.currentSlotCount}{" "}
+                {weeklyQuotaInfo.currentSlotCount === 1 ? "slot" : "slots"}) →{" "}
+                {isEditing ? "after update" : `after adding +${weeklyQuotaInfo.slotDurationMinutes}m`}:{" "}
+                <strong>{weeklyQuotaInfo.projectedMinutes} mins/wk</strong>
+                {weeklyQuotaInfo.requiredMinutes > 0 && (
+                  <span
+                    className={
+                      weeklyQuotaInfo.isOverAssigned
+                        ? " font-bold text-[#9E1B32]"
+                        : " text-[#5C6660]"
+                    }
+                  >
+                    {" "}
+                    / {weeklyQuotaInfo.requiredMinutes}m required
+                    {weeklyQuotaInfo.isOverAssigned
+                      ? ` (+${weeklyQuotaInfo.overMinutes}m over required)`
+                      : ""}
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -1010,41 +1179,112 @@ export const AssignSlotModal: React.FC<AssignSlotModalProps> = ({
           </div>
 
           {/* Actions */}
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-sand-200">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isSubmitting}
-              className="px-4 py-2 text-xs font-semibold rounded-xl border border-sand-300 text-sand-700 hover:bg-sand-100 cursor-pointer"
-            >
-              Cancel
-            </button>
+          <div className="space-y-2 pt-3 border-t border-sand-200">
+            {assignmentMode === "guest" && !guestInstructorName.trim() && (
+              <p className="text-[11px] font-medium text-amber-800 text-right">
+                Enter or quick-select a Guest / Volunteer Instructor Name above to save.
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={isSubmitting}
+                className="px-4 py-2 text-xs font-semibold rounded-xl border border-sand-300 text-sand-700 hover:bg-sand-100 cursor-pointer"
+              >
+                Cancel
+              </button>
 
-            <button
-              type="submit"
-              disabled={
-                isSubmitting ||
-                activeConflicts.length > 0 ||
-                isTimeRangeInvalid ||
-                (isCustomRoom && !customRoomNumber.trim()) ||
-                (assignmentMode === "load"
-                  ? !activeLoad
-                  : !activeGuestSection || !guestSubjectId || !guestInstructorName.trim())
-              }
-              className="px-5 py-2 text-xs font-semibold rounded-xl bg-crimson-600 hover:bg-crimson-700 text-white shadow-xs focus-visible:ring-2 focus-visible:ring-crimson-500 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
-            >
-              <Check className="w-4 h-4" />
-              <span>
-                {isSubmitting
-                  ? "Verifying & Saving..."
-                  : isEditing
-                    ? "Save Slot Changes"
-                    : "Confirm Schedule Slot"}
-              </span>
-            </button>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className={`px-5 py-2 text-xs font-semibold rounded-xl text-white shadow-xs focus-visible:ring-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 ${
+                  weeklyQuotaInfo?.isOverAssigned
+                    ? "bg-[#9E1B32] hover:bg-[#7F1528] focus-visible:ring-[#9E1B32]"
+                    : activeConflicts.length > 0
+                      ? "bg-amber-600 hover:bg-amber-700 focus-visible:ring-amber-500"
+                      : "bg-[#0F3D2E] hover:bg-[#0A2E22] focus-visible:ring-[#0F3D2E]"
+                }`}
+              >
+                <Check className="w-4 h-4" />
+                <span>
+                  {isSubmitting
+                    ? "Saving..."
+                    : weeklyQuotaInfo?.isOverAssigned
+                      ? "Assign (Over Time)"
+                      : activeConflicts.length > 0
+                        ? isEditing
+                          ? "Save With Conflict"
+                          : "Assign With Conflict"
+                        : isEditing
+                          ? "Save Slot Changes"
+                          : "Confirm Schedule Slot"}
+                </span>
+              </button>
+            </div>
           </div>
         </form>
       </div>
+
+      {/* Over-Assigned Time Confirmation Pop-up */}
+      {isOverLimitConfirmOpen && weeklyQuotaInfo?.isOverAssigned && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-cyprus-950/70 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="over-time-confirm-title"
+        >
+          <div className="bg-white w-full max-w-md rounded-2xl border-2 border-[#9E1B32] shadow-2xl p-6 space-y-4">
+            <div className="flex items-start gap-3 border-b border-sand-200 pb-3">
+              <div className="w-10 h-10 rounded-xl bg-[#FBECEF] border border-[#F3B8C2] text-[#9E1B32] flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div>
+                <h3 id="over-time-confirm-title" className="text-base font-bold text-[#9E1B32]">
+                  Assigned Time Exceeds Required Time
+                </h3>
+                <p className="text-xs text-sand-600">
+                  {activeSubject?.subject_code}: {activeSubject?.subject_name} • Grade{" "}
+                  {targetSection?.grade_level} - {targetSection?.section_name}
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#FBECEF] border border-[#F3B8C2] text-xs text-[#7F1528] space-y-1.5 leading-relaxed">
+              <p>
+                This assignment brings weekly plotted time for this class to{" "}
+                <strong>{weeklyQuotaInfo.projectedMinutes} mins/week</strong>, which is{" "}
+                <strong>+{weeklyQuotaInfo.overMinutes} mins over</strong> the set required time of{" "}
+                <strong>{weeklyQuotaInfo.requiredMinutes} mins/week</strong>.
+              </p>
+              <p className="font-semibold">
+                If you continue, this subject will be highlighted in red on the Schedule Grid and
+                Faculty Loading table so you know it is over-assigned in this class.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setIsOverLimitConfirmOpen(false)}
+                disabled={isSubmitting}
+                className="px-4 py-2 text-xs font-semibold rounded-xl border border-sand-300 text-cyprus-900 hover:bg-sand-100 cursor-pointer disabled:opacity-50"
+              >
+                Cancel / Adjust Time
+              </button>
+              <button
+                type="button"
+                onClick={() => void executeSave()}
+                disabled={isSubmitting}
+                className="px-4 py-2 text-xs font-semibold rounded-xl bg-[#9E1B32] hover:bg-[#7F1528] text-white cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              >
+                <Check className="w-4 h-4" />
+                <span>{isSubmitting ? "Saving..." : "Confirm & Mark Red"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

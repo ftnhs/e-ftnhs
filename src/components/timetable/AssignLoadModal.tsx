@@ -41,6 +41,8 @@ interface AssignLoadModalProps {
 }
 
 function inferDefaultSessionMinutes(gradeLevel: number, weeklyMinutes: number): number {
+  const cap = gradeLevel >= 11 ? 60 : 50;
+  if (weeklyMinutes > 0 && weeklyMinutes < cap) return weeklyMinutes;
   if (gradeLevel >= 11) return 60;
   if (weeklyMinutes > 0 && weeklyMinutes % 60 === 0) return 60;
   if (weeklyMinutes > 0 && weeklyMinutes % 50 === 0) return 50;
@@ -407,7 +409,7 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
       {/* Backdrop */}
       <div
         className="fixed inset-0 bg-cyprus-950/60 backdrop-blur-xs transition-opacity"
@@ -420,7 +422,7 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="assign-load-title"
-        className="relative bg-white w-full max-w-lg rounded-2xl border border-sand-200 shadow-2xl p-6 overflow-hidden space-y-5 transition-colors z-10"
+        className="relative bg-white w-full max-w-lg rounded-2xl border border-sand-200 shadow-2xl p-6 max-h-[90vh] overflow-y-auto space-y-5 transition-colors z-10"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-sand-200 pb-3">
@@ -823,9 +825,9 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
               <input
                 id="teaching-minutes"
                 type="number"
-                min="30"
+                min="1"
                 max="1800"
-                step="10"
+                step="1"
                 value={teachingMinutes}
                 onChange={(e) => setTeachingMinutes(Number(e.target.value))}
                 required
@@ -846,9 +848,9 @@ export const AssignLoadModal: React.FC<AssignLoadModalProps> = ({
               <input
                 id="session-minutes"
                 type="number"
-                min="10"
+                min="1"
                 max="240"
-                step="5"
+                step="1"
                 value={sessionMinutes}
                 onChange={(e) => {
                   setSessionMinutes(Number(e.target.value));

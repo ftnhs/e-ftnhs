@@ -80,6 +80,10 @@ export function getDefaultDurationForSubjectAndSlot(
   }
   const weekly = subject?.minutes_per_week || 0;
   const isJhsSubject = !subject?.grade_level || subject.grade_level <= 10;
+  const slotMax = slot?.duration_minutes || (isJhsSubject ? 50 : 60);
+  if (weekly > 0 && weekly < slotMax) {
+    return weekly;
+  }
   // JHS subjects whose weekly target is strictly a 50-min multiple (e.g. 50, 100, 200, 250) default to 50m
   if (isJhsSubject && weekly > 0 && weekly % 50 === 0 && weekly % 60 !== 0) {
     return 50;
@@ -312,8 +316,10 @@ export interface LoadScheduleCoverage {
   sectionSubjectPlottedMinutes: number;
   targetMinutes: number;
   lackingMinutes: number;
+  overAssignedMinutes: number;
   isUnassigned: boolean;
   isIncomplete: boolean;
+  isOverAssigned: boolean;
 }
 
 /**
@@ -359,12 +365,15 @@ export function computeLoadScheduleCoverage(
   const targetMinutes = loadTarget > 0 ? loadTarget : catalogMinutes;
 
   let lackingMinutes = 0;
+  let overAssignedMinutes = 0;
   const coveredWithoutOwnLoad = !load.teacher_id && sectionSubjectPlottedMinutes > 0;
   if (targetMinutes > 0) {
     if (slotCount === 0 && !coveredWithoutOwnLoad) {
       lackingMinutes = targetMinutes;
     } else if (sectionSubjectPlottedMinutes < targetMinutes) {
       lackingMinutes = Math.max(0, targetMinutes - sectionSubjectPlottedMinutes);
+    } else if (sectionSubjectPlottedMinutes > targetMinutes) {
+      overAssignedMinutes = sectionSubjectPlottedMinutes - targetMinutes;
     }
   }
 
@@ -374,8 +383,10 @@ export function computeLoadScheduleCoverage(
     sectionSubjectPlottedMinutes,
     targetMinutes,
     lackingMinutes,
+    overAssignedMinutes,
     isUnassigned: slotCount === 0 && !coveredWithoutOwnLoad,
     isIncomplete: (slotCount === 0 && !coveredWithoutOwnLoad) || lackingMinutes > 0,
+    isOverAssigned: overAssignedMinutes > 0,
   };
 }
 
@@ -613,17 +624,33 @@ export function detectScheduleConflicts(
         overrides,
         options?.sections || []
       );
-      const periodDetails = entryTime.is_custom_time
-        ? `Time: ${entryTime.start_time.slice(0, 5)}–${entryTime.end_time.slice(0, 5)}`
-        : entryBaseSlot
-          ? `Period: ${resolveTimeSlotForSection(entryBaseSlot, overrides, entrySection).slot_label}`
-          : `Period: ${entry.time_slot_id}`;
+      const timeWindow = `${entryTime.start_time.slice(0, 5)}–${entryTime.end_time.slice(0, 5)}`;
+      const baseSlotLabel = entryBaseSlot
+        ? resolveTimeSlotForSection(entryBaseSlot, overrides, entrySection).slot_label
+        : "";
+      const periodLabel = entryTime.is_custom_time
+        ? `Custom Time: ${timeWindow}`
+        : baseSlotLabel
+          ? baseSlotLabel.includes("(")
+            ? baseSlotLabel
+            : `${baseSlotLabel} (${timeWindow})`
+          : `Time: ${timeWindow}`;
+      const periodDetails = periodLabel;
+      const entrySubjectLabel = entry.subject?.subject_code
+        ? `${entry.subject.subject_code} (${entry.subject.subject_name})`
+        : entry.subject?.subject_name || "another subject";
+      const entrySectionLabel = entrySection
+        ? `Grade ${entrySection.grade_level} - ${entrySection.section_name}`
+        : "another section";
+      const entryTeacherLabel =
+        entry.teacher?.full_name || entry.guest_instructor_name || "Assigned Instructor";
+      const entryRoomLabel = entry.room?.room_number || entry.room?.room_name || "Assigned Room";
 
       // 1. Teacher Collision (Faculty account or Guest instructor)
       if (candidate.teacher_id && entry.teacher_id === candidate.teacher_id) {
         conflicts.push({
           type: "TEACHER_COLLISION",
-          message: `Teacher Collision: Teacher is already teaching ${entry.subject?.subject_name || "another class"} for ${entry.section?.section_name || "another section"} on ${entry.day_of_week}.`,
+          message: `Teacher Conflict (${entryTeacherLabel}): Also teaching ${entrySubjectLabel} for ${entrySectionLabel} on ${entry.day_of_week} • ${periodLabel}.`,
           details: periodDetails,
           conflictingEntry: entry,
         });
@@ -633,7 +660,7 @@ export function detectScheduleConflicts(
       ) {
         conflicts.push({
           type: "TEACHER_COLLISION",
-          message: `Instructor Collision: ${entry.guest_instructor_name} is already teaching ${entry.subject?.subject_name || "another class"} for ${entry.section?.section_name || "another section"} on ${entry.day_of_week}.`,
+          message: `Instructor Conflict (${entryTeacherLabel}): Also teaching ${entrySubjectLabel} for ${entrySectionLabel} on ${entry.day_of_week} • ${periodLabel}.`,
           details: periodDetails,
           conflictingEntry: entry,
         });
@@ -643,7 +670,7 @@ export function detectScheduleConflicts(
       if (entry.section_id === candidate.section_id) {
         conflicts.push({
           type: "SECTION_COLLISION",
-          message: `Section Collision: Section ${entry.section?.section_name || "this section"} already has ${entry.subject?.subject_name || "a subject"} scheduled on ${entry.day_of_week}.`,
+          message: `Section Conflict (${entrySectionLabel}): Already scheduled with ${entrySubjectLabel} (${entryTeacherLabel}) on ${entry.day_of_week} • ${periodLabel}.`,
           details: periodDetails,
           conflictingEntry: entry,
         });
@@ -657,7 +684,7 @@ export function detectScheduleConflicts(
       ) {
         conflicts.push({
           type: "ROOM_COLLISION",
-          message: `Room Collision: ${entry.room?.room_name || "Room"} is already occupied by ${entry.section?.section_name || "another class"} for ${entry.subject?.subject_name || "a subject"}.`,
+          message: `Room Conflict (${entryRoomLabel}): Occupied by ${entrySubjectLabel} (${entrySectionLabel} • ${entryTeacherLabel}) on ${entry.day_of_week} • ${periodLabel}.`,
           details: periodDetails,
           conflictingEntry: entry,
         });
@@ -764,11 +791,12 @@ export async function createScheduleEntry(
     timeSlots?: TimeSlot[];
     timeSlotOverrides?: TimeSlotOverride[];
     sections?: Section[];
+    allowConflicts?: boolean;
   }
 ): Promise<{ success: boolean; data?: ScheduleEntry; error?: string }> {
-  // 1. Run hard-constraint solver
+  // 1. Run constraint solver (only block when allowConflicts is not explicitly enabled)
   const conflicts = detectScheduleConflicts(entryData, existingEntries, conflictOptions);
-  if (conflicts.length > 0) {
+  if (conflicts.length > 0 && !conflictOptions?.allowConflicts) {
     return {
       success: false,
       error: conflicts.map((c) => c.message).join("\n"),
@@ -2229,13 +2257,16 @@ export async function deleteTeacherLoad(loadId: string): Promise<boolean> {
     if (byLoadErr) throw byLoadErr;
 
     if (loadRow) {
-      const { error: byCompositeErr } = await supabase
+      let compositeQuery = supabase
         .from("schedule_entries")
         .delete()
         .eq("term_id", loadRow.term_id)
-        .eq("teacher_id", loadRow.teacher_id)
         .eq("subject_id", loadRow.subject_id)
         .eq("section_id", loadRow.section_id);
+      compositeQuery = loadRow.teacher_id
+        ? compositeQuery.eq("teacher_id", loadRow.teacher_id)
+        : compositeQuery.is("teacher_id", null);
+      const { error: byCompositeErr } = await compositeQuery;
       if (byCompositeErr) throw byCompositeErr;
     }
 

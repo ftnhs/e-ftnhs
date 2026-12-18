@@ -358,8 +358,8 @@ export const SelectTermSubjectsModal: React.FC<SelectTermSubjectsModalProps> = (
                         <input
                           id={`term-sub-mins-${sub.id}`}
                           type="number"
-                          min={30}
-                          step={10}
+                          min={1}
+                          step={1}
                           aria-label={`Weekly minutes for ${sub.subject_code}`}
                           value={
                             rawOverride !== undefined ? rawOverride : String(sub.minutes_per_week)

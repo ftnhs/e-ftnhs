@@ -3656,8 +3656,8 @@ const SubjectFormModal: React.FC<SubjectFormModalProps> = ({
               <input
                 id="modal-sub-mins"
                 type="number"
-                step={10}
-                min={30}
+                step={1}
+                min={1}
                 value={minutesPerWeek}
                 onChange={(e) => setMinutesPerWeek(Number(e.target.value))}
                 className="w-full py-2 px-3 rounded-lg border border-sand-300 bg-white text-xs font-mono font-medium text-cyprus-900"
@@ -3742,8 +3742,8 @@ const SubjectFormModal: React.FC<SubjectFormModalProps> = ({
                             <input
                               id={`sub-term-mins-${t.id}`}
                               type="number"
-                              min={30}
-                              step={10}
+                              min={1}
+                              step={1}
                               aria-label={`Weekly minutes for SY ${t.school_year} Term ${t.term_number}`}
                               value={
                                 rawOverride !== undefined ? rawOverride : String(minutesPerWeek || 240)

@@ -256,6 +256,22 @@ export const ScheduleView: React.FC = () => {
     });
   };
 
+  const handleRemoveTermSubject = async (subjectId: string): Promise<boolean> => {
+    const targetTermId = selectedTermId || data.activeTerm?.id;
+    if (!targetTermId) return false;
+    try {
+      await schoolReferenceService.removeTermSubject(targetTermId, subjectId);
+      setData((prev) => ({
+        ...prev,
+        subjects: prev.subjects.filter((s) => s.id !== subjectId),
+      }));
+      return true;
+    } catch (err) {
+      console.error("[ScheduleView] Failed to remove subject from term:", err);
+      return false;
+    }
+  };
+
   const handleCopyFromTerm = async (
     sourceTermId: string,
     options?: { clearExisting?: boolean; includeScheduleGrid?: boolean }
@@ -450,6 +466,8 @@ export const ScheduleView: React.FC = () => {
               sections={data.sections}
               teachers={data.teachers}
               rooms={data.rooms}
+              loads={data.loads}
+              subjects={data.subjects}
               scheduleEntries={data.scheduleEntries}
               activeTerm={currentTerm}
               schoolSettings={data.schoolSettings}
@@ -510,6 +528,7 @@ export const ScheduleView: React.FC = () => {
                 setIsLoadModalOpen(true);
               }}
               onLoadDeleted={handleLoadDeleted}
+              onRemoveTermSubject={handleRemoveTermSubject}
               onCopyFromTerm={handleCopyFromTerm}
               onClearTermLoads={handleClearCurrentTermLoads}
               onScheduleLoad={(load) =>

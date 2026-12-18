@@ -56,6 +56,7 @@ interface FacultyLoadingTableProps {
   ) => void;
   onEditLoad: (load: TeacherSubjectLoad) => void;
   onLoadDeleted: (loadId: string) => void;
+  onRemoveTermSubject?: (subjectId: string) => Promise<boolean>;
   onScheduleLoad?: (load: TeacherSubjectLoad) => void;
   onCopyFromTerm?: (
     sourceTermId: string,
@@ -138,6 +139,7 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
   onOpenAssignLoad,
   onEditLoad,
   onLoadDeleted,
+  onRemoveTermSubject,
   onScheduleLoad,
   onCopyFromTerm,
   onClearTermLoads,
@@ -162,8 +164,14 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
   const [pendingDeleteLoad, setPendingDeleteLoad] = useState<{
     load: TeacherSubjectLoad;
     slotCount: number;
+    canAlsoRemoveFromTerm: boolean;
+    otherLoadsUsingSubjectCount: number;
+    otherSectionNamesUsingSubject: string[];
   } | null>(null);
+  const [alsoRemoveFromTerm, setAlsoRemoveFromTerm] = useState<boolean>(false);
   const [isDeletingSingle, setIsDeletingSingle] = useState<boolean>(false);
+  const [pendingDeleteTermSubject, setPendingDeleteTermSubject] = useState<Subject | null>(null);
+  const [isRemovingTermSubject, setIsRemovingTermSubject] = useState<boolean>(false);
 
   const [copyStatus, setCopyStatus] = useState<{
     type: "success" | "error";
@@ -174,6 +182,8 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
   const clearCancelBtnRef = useRef<HTMLButtonElement | null>(null);
   const deleteLoadDialogRef = useRef<HTMLDialogElement | null>(null);
   const deleteCancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const deleteTermSubjectDialogRef = useRef<HTMLDialogElement | null>(null);
+  const deleteTermSubjectCancelBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const otherTerms = useMemo(() => {
     return terms.filter((t) => t.id !== currentTerm?.id);
@@ -271,6 +281,49 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
       dialog.removeEventListener("pointerup", onPointerUp);
     };
   }, [isDeletingSingle]);
+
+  // Manage native modal <dialog> for Unloaded Term Subject Removal Confirmation Pop-up
+  useEffect(() => {
+    const dialog = deleteTermSubjectDialogRef.current;
+    if (!dialog) return;
+
+    if (pendingDeleteTermSubject) {
+      if (!dialog.open) {
+        dialog.showModal();
+        deleteTermSubjectCancelBtnRef.current?.focus();
+      }
+    } else if (dialog.open) {
+      dialog.returnValue = "";
+      dialog.close();
+    }
+  }, [pendingDeleteTermSubject]);
+
+  useEffect(() => {
+    const dialog = deleteTermSubjectDialogRef.current;
+    if (!dialog || "closedBy" in HTMLDialogElement.prototype) return;
+
+    let pressedOutside = false;
+    const isOutside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      pressedOutside = isOutside(e);
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e) && !isRemovingTermSubject) {
+        setPendingDeleteTermSubject(null);
+      }
+      pressedOutside = false;
+    };
+
+    dialog.addEventListener("pointerdown", onPointerDown);
+    dialog.addEventListener("pointerup", onPointerUp);
+    return () => {
+      dialog.removeEventListener("pointerdown", onPointerDown);
+      dialog.removeEventListener("pointerup", onPointerUp);
+    };
+  }, [isRemovingTermSubject]);
 
   const handleOpenCopyModal = () => {
     const preferred =
@@ -735,9 +788,35 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
 
   const handleRequestDeleteLoad = (load: TeacherSubjectLoad) => {
     const cov = coverageByLoadId.get(load.id);
+    const otherLoads = loads.filter(
+      (l) => l.id !== load.id && l.subject_id === load.subject_id
+    );
+    const otherLoadsCount = otherLoads.length;
+    const otherSectionNames = Array.from(
+      new Set(
+        otherLoads
+          .map((l) =>
+            l.section ? `Grade ${l.section.grade_level} - ${l.section.section_name}` : null
+          )
+          .filter((v): v is string => Boolean(v))
+      )
+    );
+    const otherSlotsExist = (scheduleEntries || []).some(
+      (e) => e.subject_id === load.subject_id && e.load_id !== load.id
+    );
+    const canRemoveTermOffering = Boolean(
+      onRemoveTermSubject &&
+        otherLoadsCount === 0 &&
+        !otherSlotsExist &&
+        subjects.some((s) => s.id === load.subject_id)
+    );
+    setAlsoRemoveFromTerm(!load.teacher_id && canRemoveTermOffering);
     setPendingDeleteLoad({
       load,
       slotCount: cov?.plottedSlots ?? load.plotted_slot_count ?? 0,
+      canAlsoRemoveFromTerm: canRemoveTermOffering,
+      otherLoadsUsingSubjectCount: otherLoadsCount,
+      otherSectionNamesUsingSubject: otherSectionNames,
     });
   };
 
@@ -745,13 +824,62 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
     if (!pendingDeleteLoad) return;
     setIsDeletingSingle(true);
     try {
-      const ok = await deleteTeacherLoad(pendingDeleteLoad.load.id);
+      const targetLoad = pendingDeleteLoad.load;
+      const shouldRemoveFromTerm = alsoRemoveFromTerm && pendingDeleteLoad.canAlsoRemoveFromTerm;
+      const ok = await deleteTeacherLoad(targetLoad.id);
       if (ok) {
-        onLoadDeleted(pendingDeleteLoad.load.id);
+        onLoadDeleted(targetLoad.id);
+        let removedFromTermOk = false;
+        if (shouldRemoveFromTerm && onRemoveTermSubject) {
+          removedFromTermOk = await onRemoveTermSubject(targetLoad.subject_id);
+        }
         setPendingDeleteLoad(null);
+        const secLabel = targetLoad.section
+          ? `Grade ${targetLoad.section.grade_level} - ${targetLoad.section.section_name}`
+          : "the selected section";
+        if (removedFromTermOk) {
+          setCopyStatus({
+            type: "success",
+            text: `Removed ${targetLoad.subject?.subject_code || "subject"} (${secLabel}) from ${currentTermLabel} Faculty Loading and Admin Settings → Subjects.`,
+          });
+        } else {
+          setCopyStatus({
+            type: "success",
+            text: `Removed ${targetLoad.subject?.subject_code || "subject"} from ${secLabel} only.`,
+          });
+        }
+      } else {
+        setPendingDeleteLoad(null);
+        setCopyStatus({
+          type: "error",
+          text: `Failed to delete ${targetLoad.subject?.subject_code || "subject"} for this section. Please try again.`,
+        });
       }
     } finally {
       setIsDeletingSingle(false);
+    }
+  };
+
+  const handleConfirmRemoveTermSubject = async () => {
+    if (!pendingDeleteTermSubject || !onRemoveTermSubject) return;
+    setIsRemovingTermSubject(true);
+    try {
+      const sub = pendingDeleteTermSubject;
+      const ok = await onRemoveTermSubject(sub.id);
+      if (ok) {
+        setPendingDeleteTermSubject(null);
+        setCopyStatus({
+          type: "success",
+          text: `Removed ${sub.subject_code}: ${sub.subject_name} from ${currentTermLabel} and Admin Settings → Subjects.`,
+        });
+      } else {
+        setCopyStatus({
+          type: "error",
+          text: `Failed to remove ${sub.subject_code} from ${currentTermLabel}.`,
+        });
+      }
+    } finally {
+      setIsRemovingTermSubject(false);
     }
   };
 
@@ -1230,7 +1358,7 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
                             key={`unloaded_${sub.id}`}
                             className="p-2.5 rounded-lg border border-dashed border-amber-400 bg-white text-xs space-y-2"
                           >
-                            <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="flex items-start justify-between gap-2">
                               <div>
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="font-semibold text-cyprus-900">
@@ -1245,6 +1373,17 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
                                   Not yet added to any section • {sub.minutes_per_week} mins/wk
                                 </span>
                               </div>
+                              {isPrivileged && onRemoveTermSubject && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingDeleteTermSubject(sub)}
+                                  className="p-1 text-sand-400 hover:text-crimson-600 rounded-md cursor-pointer shrink-0"
+                                  title={`Remove ${sub.subject_code} from ${currentTermLabel} & Admin Settings`}
+                                  aria-label={`Remove ${sub.subject_code} from ${currentTermLabel}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
 
                             {isPrivileged && (
@@ -1458,15 +1597,18 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
                         {summary.loads.map((load) => {
                           const coverage = coverageByLoadId.get(load.id);
                           const isIncomplete = Boolean(coverage?.isIncomplete);
+                          const isOverAssigned = Boolean(coverage?.isOverAssigned);
                           const plottedSlots = coverage?.plottedSlots ?? load.plotted_slot_count ?? 0;
 
                           return (
                             <div
                               key={load.id}
                               className={`p-2.5 rounded-lg border text-xs space-y-1.5 ${
-                                isIncomplete
-                                  ? "bg-[#FDF5F6] border-[#F3B8C2]"
-                                  : "bg-sand-50 border-sand-200"
+                                isOverAssigned
+                                  ? "bg-[#FBECEF] border-[#9E1B32]/60"
+                                  : isIncomplete
+                                    ? "bg-[#FDF5F6] border-[#F3B8C2]"
+                                    : "bg-sand-50 border-sand-200"
                               }`}
                             >
                               <div className="flex items-start justify-between gap-2">
@@ -1530,6 +1672,18 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
                                   </div>
                                 )}
                               </div>
+
+                              {/* Over-Assigned Time Notice */}
+                              {coverage && isOverAssigned && (
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#F3B8C2]/80">
+                                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#9E1B32]">
+                                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                    <span>
+                                      Over-assigned in Schedule Grid: +{coverage.overAssignedMinutes}m over required ({coverage.sectionSubjectPlottedMinutes}/{coverage.targetMinutes}m plotted)
+                                    </span>
+                                  </span>
+                                </div>
+                              )}
 
                               {/* Schedule Grid Coverage Notice */}
                               {coverage && isIncomplete && (
@@ -1980,7 +2134,8 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
 
             <div className="p-3 rounded-xl bg-[#FAF8F5] border border-[#E3DDD1] text-xs text-[#1C2420] space-y-1">
               <div>
-                <strong>Faculty:</strong> {pendingDeleteLoad.load.teacher?.full_name || "Assigned Teacher"}
+                <strong>Faculty:</strong>{" "}
+                {pendingDeleteLoad.load.teacher?.full_name || "Unassigned (Pending teacher)"}
               </div>
               <div>
                 <strong>Section:</strong> Grade {pendingDeleteLoad.load.section?.grade_level} -{" "}
@@ -1996,6 +2151,33 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
               </strong>{" "}
               from the Schedule Grid and SF7 timetable.
             </div>
+
+            {pendingDeleteLoad.canAlsoRemoveFromTerm ? (
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-xs text-[#1C2420] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={alsoRemoveFromTerm}
+                  onChange={(e) => setAlsoRemoveFromTerm(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-sand-300 text-[#0F3D2E] focus:ring-[#0F3D2E] shrink-0"
+                />
+                <span>
+                  Also remove <strong>{pendingDeleteLoad.load.subject?.subject_code}</strong> from{" "}
+                  <strong>{currentTermLabel}</strong> in{" "}
+                  <strong>Admin Settings → Subjects</strong> (so it won&apos;t stay pending under Unassigned).
+                </span>
+              </label>
+            ) : pendingDeleteLoad.otherLoadsUsingSubjectCount > 0 ? (
+              <p className="text-[11px] text-[#5C6660] leading-relaxed">
+                Note: Only <strong>Grade {pendingDeleteLoad.load.section?.grade_level} - {pendingDeleteLoad.load.section?.section_name}</strong> will be deleted.{" "}
+                <strong>
+                  {pendingDeleteLoad.otherSectionNamesUsingSubject.length > 0
+                    ? pendingDeleteLoad.otherSectionNamesUsingSubject.join(", ")
+                    : `${pendingDeleteLoad.otherLoadsUsingSubjectCount} other section(s)`}
+                </strong>{" "}
+                still {pendingDeleteLoad.otherLoadsUsingSubjectCount === 1 ? "uses" : "use"}{" "}
+                <strong>{pendingDeleteLoad.load.subject?.subject_code}</strong> and will not be deleted (so it remains in Admin Settings → Subjects).
+              </p>
+            ) : null}
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E3DDD1]">
               <button
@@ -2031,6 +2213,86 @@ export const FacultyLoadingTable: React.FC<FacultyLoadingTableProps> = ({
         onScheduleLoad={onScheduleLoad}
         onClose={() => setIsUnplottedModalOpen(false)}
       />
+
+      {/* Native Accessible Confirmation Pop-up: Remove Unassigned Term Subject */}
+      <dialog
+        ref={deleteTermSubjectDialogRef}
+        aria-labelledby="delete-term-subject-confirm-title"
+        onClose={() => {
+          if (deleteTermSubjectDialogRef.current) deleteTermSubjectDialogRef.current.returnValue = "";
+          if (!isRemovingTermSubject) {
+            setPendingDeleteTermSubject(null);
+          }
+        }}
+        onCancel={(e) => {
+          if (isRemovingTermSubject) e.preventDefault();
+        }}
+        {...({ closedby: isRemovingTermSubject ? "none" : "any" } as Record<string, string>)}
+        className="m-auto w-[min(92vw,26rem)] rounded-2xl border border-[#E3DDD1] bg-[#FFFFFF] p-0 text-[#1C2420] shadow-2xl backdrop:bg-[#1C2420]/55 backdrop:backdrop-blur-xs"
+      >
+        {pendingDeleteTermSubject && (
+          <div className="p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b border-[#E3DDD1] pb-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-[#FBECEF] border border-[#F3B8C2] text-[#9E1B32] flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <div>
+                  <h1
+                    id="delete-term-subject-confirm-title"
+                    className="text-base font-bold text-[#1C2420]"
+                  >
+                    Remove Unassigned Subject?
+                  </h1>
+                  <p className="text-xs text-[#5C6660]">
+                    {pendingDeleteTermSubject.subject_code}: {pendingDeleteTermSubject.subject_name}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isRemovingTermSubject && setPendingDeleteTermSubject(null)}
+                disabled={isRemovingTermSubject}
+                aria-label="Close dialog"
+                className="p-1.5 rounded-lg text-[#5C6660] hover:bg-[#FAF8F5] cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-[#FBECEF] border border-[#F3B8C2] text-xs text-[#7F1528] leading-relaxed">
+              This will remove <strong>{pendingDeleteTermSubject.subject_code}</strong> from{" "}
+              <strong>{currentTermLabel}</strong> in both <strong>Faculty Loading</strong> and{" "}
+              <strong>Admin Settings → Subjects</strong> for this specific term.
+            </div>
+
+            <p className="text-xs text-[#5C6660]">
+              Other academic terms and the Master Subject Catalog will not be affected. You can re-enable this subject for {currentTermLabel} anytime in Admin Settings → Subjects.
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E3DDD1]">
+              <button
+                ref={deleteTermSubjectCancelBtnRef}
+                type="button"
+                onClick={() => setPendingDeleteTermSubject(null)}
+                disabled={isRemovingTermSubject}
+                className="px-4 py-2 min-h-[40px] text-xs font-semibold rounded-xl border border-[#E3DDD1] text-[#1C2420] hover:bg-[#FAF8F5] cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmRemoveTermSubject}
+                disabled={isRemovingTermSubject}
+                className="px-4 py-2 min-h-[40px] text-xs font-semibold rounded-xl bg-[#9E1B32] hover:bg-[#7F1528] text-white cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isRemovingTermSubject ? "Removing..." : "Remove from This Term"}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
     </div>
   );
 };

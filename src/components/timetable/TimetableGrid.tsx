@@ -10,6 +10,8 @@ import type {
   AcademicTerm,
   SchoolSettings,
   ScheduleConflict,
+  TeacherSubjectLoad,
+  Subject,
 } from "../../types";
 import {
   deleteScheduleEntry,
@@ -49,6 +51,8 @@ interface TimetableGridProps {
   sections: Section[];
   teachers: Profile[];
   rooms: Room[];
+  loads?: TeacherSubjectLoad[];
+  subjects?: Subject[];
   scheduleEntries: ScheduleEntry[];
   activeTerm?: AcademicTerm | null;
   schoolSettings?: SchoolSettings | null;
@@ -79,6 +83,8 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
   sections,
   teachers,
   rooms: _rooms,
+  loads = [],
+  subjects = [],
   scheduleEntries,
   activeTerm,
   schoolSettings = null,
@@ -170,6 +176,89 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
     }
     return messages;
   }, [displayedEntries, conflictsByEntryId]);
+
+  // Detect subjects whose plotted weekly minutes exceed their required weekly target in a class/section
+  const overAssignedByEntryId = useMemo(() => {
+    const map = new Map<
+      string,
+      { plottedMinutes: number; requiredMinutes: number; overMinutes: number }
+    >();
+
+    const plottedBySectionSubject = new Map<string, number>();
+    for (const entry of scheduleEntries) {
+      const key = `${entry.section_id}::${entry.subject_id}`;
+      const dur = resolveScheduleEntryTime(
+        entry,
+        timeSlots,
+        timeSlotOverrides,
+        sections
+      ).duration_minutes;
+      plottedBySectionSubject.set(key, (plottedBySectionSubject.get(key) || 0) + dur);
+    }
+
+    const requiredByLoadId = new Map<string, number>();
+    const requiredBySectionSubject = new Map<string, number>();
+    for (const load of loads) {
+      const req =
+        load.target_minutes_weekly ||
+        load.subject?.minutes_per_week ||
+        load.teaching_minutes_weekly ||
+        0;
+      if (req > 0) {
+        requiredByLoadId.set(load.id, req);
+        const key = `${load.section_id}::${load.subject_id}`;
+        requiredBySectionSubject.set(key, Math.max(requiredBySectionSubject.get(key) || 0, req));
+      }
+    }
+
+    const requiredBySubjectId = new Map<string, number>();
+    for (const sub of subjects) {
+      if (sub.minutes_per_week > 0) {
+        requiredBySubjectId.set(sub.id, sub.minutes_per_week);
+      }
+    }
+
+    for (const entry of scheduleEntries) {
+      const key = `${entry.section_id}::${entry.subject_id}`;
+      const plottedMinutes = plottedBySectionSubject.get(key) || 0;
+      const requiredMinutes =
+        (entry.load_id ? requiredByLoadId.get(entry.load_id) : undefined) ||
+        requiredBySectionSubject.get(key) ||
+        entry.subject?.minutes_per_week ||
+        requiredBySubjectId.get(entry.subject_id) ||
+        0;
+
+      if (requiredMinutes > 0 && plottedMinutes > requiredMinutes) {
+        map.set(entry.id, {
+          plottedMinutes,
+          requiredMinutes,
+          overMinutes: plottedMinutes - requiredMinutes,
+        });
+      }
+    }
+
+    return map;
+  }, [scheduleEntries, timeSlots, timeSlotOverrides, sections, loads, subjects]);
+
+  const activeViewOverAssignedSummaries = useMemo(() => {
+    const seen = new Set<string>();
+    const items: string[] = [];
+    for (const entry of displayedEntries) {
+      const overInfo = overAssignedByEntryId.get(entry.id);
+      if (!overInfo) continue;
+      const key = `${entry.section_id}::${entry.subject_id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const secLabel = entry.section
+        ? `Grade ${entry.section.grade_level} - ${entry.section.section_name}`
+        : "Section";
+      const subLabel = entry.subject?.subject_code || entry.subject?.subject_name || "Subject";
+      items.push(
+        `${subLabel} (${secLabel}): ${overInfo.plottedMinutes}m plotted vs ${overInfo.requiredMinutes}m required (+${overInfo.overMinutes}m over)`
+      );
+    }
+    return items;
+  }, [displayedEntries, overAssignedByEntryId]);
 
   const resolvedGridSlots = useMemo(() => {
     if (viewMode === "section") {
@@ -536,41 +625,61 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
         </div>
       )}
 
-      {/* Real-Time Schedule Conflict Warning Banner */}
-      {(activeViewConflicts.length > 0 || conflictsByEntryId.size > 0) && (
+      {/* Real-Time Schedule Conflict & Over-Assigned Warning Banner */}
+      {(activeViewConflicts.length > 0 ||
+        conflictsByEntryId.size > 0 ||
+        activeViewOverAssignedSummaries.length > 0 ||
+        overAssignedByEntryId.size > 0) && (
         <div
           role="alert"
           className="print:hidden flex flex-col sm:flex-row sm:items-start justify-between gap-3 px-4 py-3 rounded-xl border border-[#F3B8C2] bg-[#FBECEF] text-xs text-[#9E1B32]"
         >
           <div className="flex items-start gap-2.5 font-medium">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#9E1B32]" aria-hidden="true" />
-            <div>
-              <p className="font-bold text-[#7F1528]">
-                Schedule Conflict Warning: {conflictsByEntryId.size}{" "}
-                {conflictsByEntryId.size === 1 ? "class slot has" : "class slots have"} overlapping
-                conflicts
-              </p>
-              {activeViewConflicts.length > 0 ? (
-                <ul className="mt-1 space-y-0.5 list-disc list-inside text-[#9E1B32]">
-                  {activeViewConflicts.slice(0, 4).map((msg) => (
-                    <li key={msg}>{msg}</li>
-                  ))}
-                  {activeViewConflicts.length > 4 && (
-                    <li className="font-semibold">
-                      +{activeViewConflicts.length - 4} more conflict warning(s) in this view
-                    </li>
+            <div className="space-y-1.5">
+              {(activeViewConflicts.length > 0 || conflictsByEntryId.size > 0) && (
+                <div>
+                  <p className="font-bold text-[#7F1528]">
+                    Schedule Conflict Warning: {conflictsByEntryId.size}{" "}
+                    {conflictsByEntryId.size === 1 ? "class slot has" : "class slots have"} overlapping
+                    conflicts
+                  </p>
+                  {activeViewConflicts.length > 0 ? (
+                    <ul className="mt-1 space-y-0.5 list-disc list-inside text-[#9E1B32]">
+                      {activeViewConflicts.slice(0, 4).map((msg) => (
+                        <li key={msg}>{msg}</li>
+                      ))}
+                      {activeViewConflicts.length > 4 && (
+                        <li className="font-semibold">
+                          +{activeViewConflicts.length - 4} more conflict warning(s) in this view
+                        </li>
+                      )}
+                    </ul>
+                  ) : (
+                    <p className="mt-0.5 text-[#9E1B32]">
+                      Conflicts exist in another section or teacher view. Switch views or drag
+                      highlighted red cards to resolve collisions.
+                    </p>
                   )}
-                </ul>
-              ) : (
-                <p className="mt-0.5 text-[#9E1B32]">
-                  Conflicts exist in another section or teacher view. Switch views or drag
-                  highlighted red cards to resolve collisions.
-                </p>
+                </div>
+              )}
+
+              {activeViewOverAssignedSummaries.length > 0 && (
+                <div>
+                  <p className="font-bold text-[#7F1528]">
+                    Over-Assigned Subject Time Warning:
+                  </p>
+                  <ul className="mt-0.5 space-y-0.5 list-disc list-inside text-[#9E1B32]">
+                    {activeViewOverAssignedSummaries.map((msg) => (
+                      <li key={msg}>{msg}</li>
+                    ))}
+                  </ul>
+                </div>
               )}
             </div>
           </div>
           <span className="px-2.5 py-1 rounded-full bg-white border border-[#F3B8C2] text-[11px] font-bold text-[#9E1B32] shrink-0 self-start">
-            Drag red cards to resolve
+            Red cards need review
           </span>
         </div>
       )}
@@ -815,6 +924,17 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                                   Boolean(draggedEntry) &&
                                   draggedEntry?.id !== entry.id &&
                                   dropCardTargetId === entry.id;
+                                const entryConflicts = conflictsByEntryId.get(entry.id) || [];
+                                const overInfo = overAssignedByEntryId.get(entry.id) || null;
+                                const isRedCard = entryConflicts.length > 0 || Boolean(overInfo);
+                                const cardTooltipParts = [
+                                  ...entryConflicts.map((c) => c.message),
+                                  ...(overInfo
+                                    ? [
+                                        `Over-Assigned: ${overInfo.plottedMinutes}m plotted vs ${overInfo.requiredMinutes}m required (+${overInfo.overMinutes}m over)`,
+                                      ]
+                                    : []),
+                                ];
 
                                 return (
                                 <div
@@ -864,14 +984,7 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                                     e.stopPropagation();
                                     void handleDropOnCard(entry, fallbackId);
                                   }}
-                                  title={
-                                    (conflictsByEntryId.get(entry.id)?.length ?? 0) > 0
-                                      ? conflictsByEntryId
-                                          .get(entry.id)!
-                                          .map((c) => c.message)
-                                          .join("\n")
-                                      : undefined
-                                  }
+                                  title={cardTooltipParts.length > 0 ? cardTooltipParts.join("\n") : undefined}
                                   className={`p-2 rounded-lg border flex flex-col justify-between text-left group transition-all print:bg-white print:border-slate-300 print:rounded-none print:p-1 ${
                                     canDragDrop ? "cursor-grab active:cursor-grabbing" : ""
                                   } ${
@@ -879,7 +992,7 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                                       ? "opacity-40 scale-[0.98] bg-[#E6EFEA] border-[#0F3D2E] ring-2 ring-[#0F3D2E]"
                                       : isSwapTarget
                                         ? "bg-[#FEF3C7]/80 border-[#F59E0B] ring-2 ring-[#F59E0B] shadow-sm"
-                                        : (conflictsByEntryId.get(entry.id)?.length ?? 0) > 0
+                                        : isRedCard
                                           ? "bg-[#FBECEF] border-2 border-[#9E1B32] shadow-xs ring-1 ring-[#9E1B32]/20"
                                           : "bg-[#F2F7F4] border-[#B8CEC5]/70"
                                   }`}
@@ -888,7 +1001,7 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                                     <div className="flex items-center justify-between gap-1">
                                       <span
                                         className={`text-xs font-bold truncate print:text-slate-900 flex items-center gap-1 ${
-                                          (conflictsByEntryId.get(entry.id)?.length ?? 0) > 0
+                                          isRedCard
                                             ? "text-[#9E1B32]"
                                             : "text-[#0F3D2E]"
                                         }`}
@@ -896,7 +1009,7 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                                         {canDragDrop && (
                                           <GripVertical
                                             className={`w-3 h-3 shrink-0 print:hidden ${
-                                              (conflictsByEntryId.get(entry.id)?.length ?? 0) > 0
+                                              isRedCard
                                                 ? "text-[#9E1B32]/80"
                                                 : "text-[#5C6660]/70"
                                             }`}
@@ -906,7 +1019,15 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                                         <span className="truncate">{entry.subject?.subject_code}</span>
                                       </span>
                                       <div className="print:hidden flex items-center gap-0.5 shrink-0">
-                                        {(conflictsByEntryId.get(entry.id)?.length ?? 0) > 0 && (
+                                        {overInfo && (
+                                          <span
+                                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#9E1B32] text-white text-[9px] font-bold tracking-tight"
+                                            title={`Over-assigned: ${overInfo.plottedMinutes}m plotted / ${overInfo.requiredMinutes}m required`}
+                                          >
+                                            <span>Over +{overInfo.overMinutes}m</span>
+                                          </span>
+                                        )}
+                                        {entryConflicts.length > 0 && (
                                           <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#9E1B32] text-white text-[9px] font-bold tracking-tight">
                                             <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                                             <span>Conflict</span>
@@ -944,15 +1065,22 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                                     <div className="text-xs text-[#1C2420] font-medium leading-snug line-clamp-2 mt-0.5">
                                       {entry.subject?.subject_name}
                                     </div>
-                                    {(conflictsByEntryId.get(entry.id)?.length ?? 0) > 0 && (
-                                      <div className="mt-1 px-1.5 py-1 rounded bg-[#FFFFFF]/90 border border-[#F3B8C2] text-[10px] font-semibold text-[#9E1B32] flex items-start gap-1 leading-tight print:hidden">
-                                        <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5 text-[#9E1B32]" aria-hidden="true" />
-                                        <span className="line-clamp-2">
-                                          {conflictsByEntryId.get(entry.id)![0]?.message}
-                                          {(conflictsByEntryId.get(entry.id)?.length ?? 0) > 1
-                                            ? ` (+${conflictsByEntryId.get(entry.id)!.length - 1} more)`
-                                            : ""}
-                                        </span>
+                                    {(overInfo || entryConflicts.length > 0) && (
+                                      <div className="mt-1 px-1.5 py-1 rounded bg-[#FFFFFF]/95 border border-[#F3B8C2] text-[10px] font-semibold text-[#9E1B32] space-y-0.5 leading-tight print:hidden">
+                                        {overInfo && (
+                                          <div className="flex items-start gap-1">
+                                            <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5 text-[#9E1B32]" aria-hidden="true" />
+                                            <span className="break-words">
+                                              Over-assigned in class: {overInfo.plottedMinutes}m plotted vs {overInfo.requiredMinutes}m required (+{overInfo.overMinutes}m over)
+                                            </span>
+                                          </div>
+                                        )}
+                                        {entryConflicts.map((c, idx) => (
+                                          <div key={`${c.type}-${c.conflictingEntry?.id || idx}`} className="flex items-start gap-1">
+                                            <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5 text-[#9E1B32]" aria-hidden="true" />
+                                            <span className="break-words">{c.message}</span>
+                                          </div>
+                                        ))}
                                       </div>
                                     )}
                                   </div>
@@ -1023,6 +1151,24 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                                 >
                                   <PlusCircle className="w-3 h-3 shrink-0" />
                                   <span>Add {freeGap.start}–{freeGap.end}</span>
+                                </button>
+                              )}
+                              {!freeGap && isPrivileged && !isGridLocked && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenAssignSlot({
+                                      sectionId: viewMode === "section" ? selectedSectionId : undefined,
+                                      teacherId: viewMode === "teacher" ? selectedTeacherId : undefined,
+                                      day,
+                                      timeSlotId: slot.id,
+                                    })
+                                  }
+                                  className="print:hidden w-full py-1 px-2 rounded-md border border-dashed border-sand-300 hover:border-amber-500 hover:bg-amber-50/70 text-[10px] font-semibold text-sand-600 hover:text-amber-900 flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                                  title="Assign another subject in this time slot (conflict will be noted)"
+                                >
+                                  <PlusCircle className="w-3 h-3 shrink-0" />
+                                  <span>+ Add Overlapping</span>
                                 </button>
                               )}
                             </div>

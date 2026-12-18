@@ -89,7 +89,7 @@ export const AutoPopulateGridModal: React.FC<AutoPopulateGridModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
       {/* Backdrop */}
       <div
         className="fixed inset-0 bg-[#0F3D2E]/60 backdrop-blur-xs transition-opacity"
@@ -104,7 +104,7 @@ export const AutoPopulateGridModal: React.FC<AutoPopulateGridModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="auto-populate-title"
-        className="relative bg-white w-full max-w-lg rounded-2xl border border-sand-200 shadow-2xl p-6 overflow-hidden space-y-5 z-10 transition-colors"
+        className="relative bg-white w-full max-w-lg rounded-2xl border border-sand-200 shadow-2xl p-6 max-h-[90vh] overflow-y-auto space-y-5 z-10 transition-colors"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-sand-200 pb-3">
