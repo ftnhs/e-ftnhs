@@ -514,13 +514,15 @@ export const schoolReferenceService = {
       subject_id: string;
       section_id: string;
       teacher_id: string | null;
+      teaching_minutes_weekly: number | null;
+      target_minutes_weekly: number | null;
       is_plotted: boolean;
     }>
   > {
     const [loadsRes, entriesRes] = await Promise.all([
       supabase
         .from("teacher_subject_loads")
-        .select("id, term_id, subject_id, section_id, teacher_id"),
+        .select("id, term_id, subject_id, section_id, teacher_id, teaching_minutes_weekly, target_minutes_weekly"),
       supabase
         .from("schedule_entries")
         .select("load_id")
@@ -544,6 +546,8 @@ export const schoolReferenceService = {
         subject_id: string;
         section_id: string;
         teacher_id: string | null;
+        teaching_minutes_weekly: number | null;
+        target_minutes_weekly: number | null;
       }>
     ).map((l) => ({
       ...l,
@@ -557,6 +561,7 @@ export const schoolReferenceService = {
       term_id: string;
       minutes_per_week: number | null;
       section_ids?: string[];
+      section_minutes_by_id?: Record<string, number | null>;
     }>,
     fallbackCatalogMinutes?: number,
     allSections: Section[] = []
@@ -606,6 +611,7 @@ export const schoolReferenceService = {
           ? Math.round(Number(o.minutes_per_week))
           : null,
       section_ids: o.section_ids,
+      section_minutes_by_id: o.section_minutes_by_id,
     }));
     const desiredIds = new Set(normalized.map((o) => o.term_id));
 
@@ -652,6 +658,8 @@ export const schoolReferenceService = {
       if (insErr) throw insErr;
 
       for (const row of toUpsert) {
+        const matchingOffering = normalized.find((o) => o.term_id === row.term_id);
+        if (matchingOffering?.section_minutes_by_id) continue;
         const effectiveMins = row.minutes_per_week ?? fallbackCatalogMinutes;
         if (effectiveMins && effectiveMins > 0) {
           await this.syncTermSubjectMinutesToLoads(row.term_id, subjectId, effectiveMins);
@@ -697,6 +705,12 @@ export const schoolReferenceService = {
         const effectiveMins = offering.minutes_per_week ?? fallbackCatalogMinutes ?? 240;
 
         for (const secId of desiredSecSet) {
+          const customSecMinsRaw = offering.section_minutes_by_id?.[secId];
+          const secMins =
+            customSecMinsRaw != null && Number(customSecMinsRaw) > 0
+              ? Math.round(Number(customSecMinsRaw))
+              : effectiveMins;
+
           if (!existingSecSet.has(secId)) {
             const sec = sectionById.get(secId);
             loadsToInsert.push({
@@ -705,12 +719,27 @@ export const schoolReferenceService = {
               subject_id: subjectId,
               section_id: secId,
               room_id: sec?.room_id || null,
-              teaching_minutes_weekly: effectiveMins,
-              target_minutes_weekly: effectiveMins,
+              teaching_minutes_weekly: secMins,
+              target_minutes_weekly: secMins,
               ancillary_minutes_weekly: 0,
               ancillary_description: null,
               status: "Draft",
             });
+          } else if (offering.section_minutes_by_id) {
+            // Update target_minutes_weekly per section for single-teacher loads (leaving multi-teacher splits intact)
+            const matchingLoads = termExisting.filter((l) => l.section_id === secId);
+            if (matchingLoads.length === 1 && matchingLoads[0]) {
+              const single = matchingLoads[0];
+              const isPlotted = plottedLoadIds.has(single.id);
+              const payload = isPlotted
+                ? { target_minutes_weekly: secMins }
+                : { target_minutes_weekly: secMins, teaching_minutes_weekly: secMins };
+              const { error: updErr } = await supabase
+                .from("teacher_subject_loads")
+                .update(payload)
+                .eq("id", single.id);
+              if (updErr) throw updErr;
+            }
           }
         }
 

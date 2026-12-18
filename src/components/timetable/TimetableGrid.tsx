@@ -240,6 +240,26 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
     return map;
   }, [scheduleEntries, timeSlots, timeSlotOverrides, sections, loads, subjects]);
 
+  const allOverAssignedSummaries = useMemo(() => {
+    const seen = new Set<string>();
+    const items: string[] = [];
+    for (const entry of scheduleEntries) {
+      const overInfo = overAssignedByEntryId.get(entry.id);
+      if (!overInfo) continue;
+      const key = `${entry.section_id}::${entry.subject_id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const secLabel = entry.section
+        ? `Grade ${entry.section.grade_level} - ${entry.section.section_name}`
+        : "Section";
+      const subLabel = entry.subject?.subject_code || entry.subject?.subject_name || "Subject";
+      items.push(
+        `${subLabel} (${secLabel}): ${overInfo.plottedMinutes}m plotted vs ${overInfo.requiredMinutes}m required (+${overInfo.overMinutes}m over)`
+      );
+    }
+    return items;
+  }, [scheduleEntries, overAssignedByEntryId]);
+
   const activeViewOverAssignedSummaries = useMemo(() => {
     const seen = new Set<string>();
     const items: string[] = [];
@@ -664,15 +684,27 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                 </div>
               )}
 
-              {activeViewOverAssignedSummaries.length > 0 && (
+              {(activeViewOverAssignedSummaries.length > 0 || overAssignedByEntryId.size > 0) && (
                 <div>
                   <p className="font-bold text-[#7F1528]">
-                    Over-Assigned Subject Time Warning:
+                    Over-Assigned Subject Time Warning:{" "}
+                    {activeViewOverAssignedSummaries.length === 0
+                      ? `${allOverAssignedSummaries.length} ${allOverAssignedSummaries.length === 1 ? "subject in another section/teacher view" : "subjects in other section/teacher views"}`
+                      : null}
                   </p>
                   <ul className="mt-0.5 space-y-0.5 list-disc list-inside text-[#9E1B32]">
-                    {activeViewOverAssignedSummaries.map((msg) => (
+                    {(activeViewOverAssignedSummaries.length > 0
+                      ? activeViewOverAssignedSummaries
+                      : allOverAssignedSummaries.slice(0, 4)
+                    ).map((msg) => (
                       <li key={msg}>{msg}</li>
                     ))}
+                    {activeViewOverAssignedSummaries.length === 0 &&
+                      allOverAssignedSummaries.length > 4 && (
+                        <li className="font-semibold">
+                          +{allOverAssignedSummaries.length - 4} more over-assigned subject(s) in other views
+                        </li>
+                      )}
                   </ul>
                 </div>
               )}

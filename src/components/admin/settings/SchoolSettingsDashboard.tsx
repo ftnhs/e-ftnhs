@@ -125,6 +125,8 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
       subject_id: string;
       section_id: string;
       teacher_id: string | null;
+      teaching_minutes_weekly: number | null;
+      target_minutes_weekly: number | null;
       is_plotted: boolean;
     }>
   >([]);
@@ -550,6 +552,7 @@ export const SchoolSettingsDashboard: React.FC<SchoolSettingsDashboardProps> = (
       term_id: string;
       minutes_per_week: number | null;
       section_ids?: string[];
+      section_minutes_by_id?: Record<string, number | null>;
     }>;
   }) => {
     setIsSaving(true);
@@ -3325,6 +3328,8 @@ interface SubjectFormModalProps {
     subject_id: string;
     section_id: string;
     teacher_id: string | null;
+    teaching_minutes_weekly: number | null;
+    target_minutes_weekly: number | null;
     is_plotted: boolean;
   }>;
   defaultGradeLevel?: number;
@@ -3342,6 +3347,7 @@ interface SubjectFormModalProps {
       term_id: string;
       minutes_per_week: number | null;
       section_ids?: string[];
+      section_minutes_by_id?: Record<string, number | null>;
     }>;
   }) => Promise<void>;
   isSaving: boolean;
@@ -3404,6 +3410,22 @@ const SubjectFormModal: React.FC<SubjectFormModalProps> = ({
     }
     return map;
   });
+  const [sectionMinutesByTerm, setSectionMinutesByTerm] = useState<
+    Record<string, Record<string, string>>
+  >(() => {
+    const map: Record<string, Record<string, string>> = {};
+    for (const ref of initialTermLoadRefs) {
+      const mins = ref.target_minutes_weekly ?? ref.teaching_minutes_weekly;
+      if (mins != null && mins > 0) {
+        if (!map[ref.term_id]) map[ref.term_id] = {};
+        const bySec = map[ref.term_id]!;
+        if (bySec[ref.section_id] === undefined) {
+          bySec[ref.section_id] = String(mins);
+        }
+      }
+    }
+    return map;
+  });
   const [showOtherGradesByTerm, setShowOtherGradesByTerm] = useState<Record<string, boolean>>({});
   const [isCustomTrack, setIsCustomTrack] = useState<boolean>(() => {
     const val = initialData?.track_strand?.trim() || "";
@@ -3456,7 +3478,7 @@ const SubjectFormModal: React.FC<SubjectFormModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const safeDefaultMins = Math.max(10, Math.round(Number(minutesPerWeek) || 240));
+    const safeDefaultMins = Math.max(1, Math.round(Number(minutesPerWeek) || 240));
     const term_offerings =
       terms.length > 0
         ? Array.from(checkedTermIds).map((termId) => {
@@ -3466,10 +3488,21 @@ const SubjectFormModal: React.FC<SubjectFormModalProps> = ({
               Number.isFinite(parsed) && parsed > 0 && parsed !== safeDefaultMins
                 ? parsed
                 : null;
+            const chosenSecIds = sectionIdsByTerm[termId] || [];
+            const secMinsInput = sectionMinutesByTerm[termId] || {};
+            const section_minutes_by_id: Record<string, number | null> = {};
+            const termEffectiveMins = override ?? safeDefaultMins;
+            for (const secId of chosenSecIds) {
+              const rawSec = (secMinsInput[secId] || "").trim();
+              const parsedSec = rawSec ? Math.round(Number(rawSec)) : NaN;
+              section_minutes_by_id[secId] =
+                Number.isFinite(parsedSec) && parsedSec > 0 ? parsedSec : termEffectiveMins;
+            }
             return {
               term_id: termId,
               minutes_per_week: override,
-              section_ids: sectionIdsByTerm[termId] || [],
+              section_ids: chosenSecIds,
+              section_minutes_by_id,
             };
           })
         : undefined;
@@ -3859,6 +3892,68 @@ const SubjectFormModal: React.FC<SubjectFormModalProps> = ({
                               );
                             })}
                           </div>
+
+                          {chosenSecSet.size > 1 && (
+                            <div className="pt-1.5 border-t border-sand-100 space-y-1.5">
+                              <div className="text-[10px] font-semibold text-sand-600">
+                                Separate weekly minutes per class ({chosenSecSet.size} sections):
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                {termSections
+                                  .filter((sec) => chosenSecSet.has(sec.id))
+                                  .map((sec) => {
+                                    const rawSecVal = sectionMinutesByTerm[t.id]?.[sec.id];
+                                    const displaySecVal =
+                                      rawSecVal !== undefined ? rawSecVal : String(effectiveMins);
+                                    const numSecVal = Number(displaySecVal);
+                                    const isSecCustom =
+                                      Number.isFinite(numSecVal) &&
+                                      numSecVal > 0 &&
+                                      numSecVal !== effectiveMins;
+
+                                    return (
+                                      <div
+                                        key={`sec-mins-${t.id}-${sec.id}`}
+                                        className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-sand-50 border border-sand-200"
+                                      >
+                                        <label
+                                          htmlFor={`sub-term-${t.id}-sec-mins-${sec.id}`}
+                                          className="text-[11px] font-medium text-cyprus-900 truncate"
+                                        >
+                                          G{sec.grade_level} {sec.section_name}
+                                        </label>
+                                        <div className="flex items-center gap-1 shrink-0">
+                                          <input
+                                            id={`sub-term-${t.id}-sec-mins-${sec.id}`}
+                                            type="number"
+                                            min={1}
+                                            step={1}
+                                            aria-label={`Weekly minutes for Grade ${sec.grade_level} ${sec.section_name}`}
+                                            value={displaySecVal}
+                                            onChange={(e) => {
+                                              const val = e.target.value;
+                                              setSectionMinutesByTerm((prev) => ({
+                                                ...prev,
+                                                [t.id]: {
+                                                  ...(prev[t.id] || {}),
+                                                  [sec.id]: val,
+                                                },
+                                              }));
+                                            }}
+                                            className={`w-14 py-0.5 px-1.5 rounded border text-right font-mono text-[11px] font-semibold ${
+                                              isSecCustom
+                                                ? "border-amber-400 bg-amber-50 text-amber-900"
+                                                : "border-sand-300 bg-white text-cyprus-900"
+                                            }`}
+                                          />
+                                          <span className="font-mono text-[10px] text-sand-500">m</span>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
