@@ -51,6 +51,7 @@ export interface PMESYearIndicatorEntry {
   isContextSpecific?: boolean; // Strand 3.2 / 3.5 IP context rule in SY 2026-2027
   dualFunctionBrackets?: PMESCotBracketId[]; // DM 089 Table 11: Master Teacher COT + Mentoring evidence
   suggestedMovs: string;
+  movOptions?: string[];
   stageMovOverrides?: Partial<Record<PMESCotBracketId, string>>;
 }
 
@@ -871,75 +872,140 @@ export const PMES_YEAR_SCHEDULES: PMESYearSchedule[] = [
         strandCode: "1.1",
         type: "COI",
         isCoreRepeating: true,
-        suggestedMovs: "COT Rating Sheet or Inter-Observer Agreement Form (The 1 Evaluative Observation)",
+        movOptions: [
+          "Annotated DLL/DLP",
+          "COT Rating Sheet / Inter-Observer Agreement Form",
+          "Learning Materials showing integration of competencies",
+        ],
+        suggestedMovs:
+          "Annotated DLL/DLP • COT Rating Sheet / Inter-Observer Agreement Form • Learning Materials showing integration of competencies",
       },
       {
         strandCode: "1.6",
         type: "COI",
         dualFunctionBrackets: ["master_1_2", "master_3_5"],
-        suggestedMovs: "COT Rating Sheet (Proficient Use of Mother Tongue, Filipino & English)",
+        movOptions: [
+          "Annotated Lesson Plan",
+          "Learning Resources in MTB / Filipino / English",
+          "COT Rating Sheet / Inter-Observer Agreement Form",
+        ],
+        suggestedMovs:
+          "Annotated Lesson Plan • Learning Resources in MTB / Filipino / English • COT Rating Sheet / Inter-Observer Agreement Form",
       },
       {
         strandCode: "2.1",
         type: "COI",
         dualFunctionBrackets: ["master_3_5"],
-        suggestedMovs: "COT Rating Sheet (Safe & Secure Learning Environments)",
+        movOptions: [
+          "Classroom Management Plan",
+          "Child Protection / Safety Documentation",
+          "Photos of Learning Environment",
+        ],
+        suggestedMovs:
+          "Classroom Management Plan • Child Protection / Safety Documentation • Photos of Learning Environment",
       },
       {
         strandCode: "2.2",
         type: "COI",
         dualFunctionBrackets: ["master_3_5"],
-        suggestedMovs: "COT Rating Sheet (Fair, Respectful & Caring Learning Environment)",
+        movOptions: [
+          "Behavior Monitoring Records",
+          "Positive Discipline / Behavior Support Documentation",
+          "Anecdotal Records",
+        ],
+        suggestedMovs:
+          "Behavior Monitoring Records • Positive Discipline / Behavior Support Documentation • Anecdotal Records",
       },
       {
         strandCode: "3.2",
         type: "COI",
         isContextSpecific: true,
+        movOptions: [
+          "Lesson Plans showing varied strategies",
+          "Learners' Outputs",
+          "COT Rating Sheet / Inter-Observer Agreement Form",
+        ],
         suggestedMovs:
-          "COT Rating Sheet (Observed if class has NO learners from indigenous groups; otherwise 3.5 COT rating counts for 3.2)",
+          "Lesson Plans showing varied strategies • Learners' Outputs • COT Rating Sheet / Inter-Observer Agreement Form",
       },
       {
         strandCode: "3.5",
         type: "COI",
         isContextSpecific: true,
+        movOptions: [
+          "Localized / Indigenized Learning Materials",
+          "Lesson Plan Annotations",
+          "Photos / Samples of Culturally Relevant Activities",
+        ],
         suggestedMovs:
-          "COT Rating Sheet (if class has indigenous learners) OR Annotated Lesson Plan showing culturally appropriate IP strategies (any 1 class session)",
+          "Localized / Indigenized Learning Materials • Lesson Plan Annotations • Photos / Samples of Culturally Relevant Activities",
       },
       {
         strandCode: "4.2",
         type: "NCOI",
+        movOptions: [
+          "DLL / DLP",
+          "Weekly Home Learning Plan",
+          "Curriculum Mapping / Learning Sequence",
+        ],
         suggestedMovs:
-          "At least one (1) authentic Lesson Plan used in actual instruction, in any format, showing learning outcomes aligned with competencies",
+          "DLL / DLP • Weekly Home Learning Plan • Curriculum Mapping / Learning Sequence",
       },
       {
         strandCode: "5.3",
         type: "COI",
         dualFunctionBrackets: ["master_3_5"],
-        suggestedMovs: "COT Rating Sheet (Timely, Accurate & Constructive Feedback to Learners)",
+        movOptions: [
+          "Checked Outputs with Feedback",
+          "Progress Monitoring Forms",
+          "Learner Reflection Sheets",
+        ],
+        suggestedMovs:
+          "Checked Outputs with Feedback • Progress Monitoring Forms • Learner Reflection Sheets",
       },
       {
         strandCode: "5.5",
         type: "NCOI",
+        movOptions: [
+          "Item Analysis",
+          "Intervention Plan / Remedial Plan",
+          "Assessment Reports / Class Record Analysis",
+        ],
         suggestedMovs:
-          "Assessment results & analysis; annotated/modified lesson plan; reflection notes; or intervention records using assessment data",
+          "Item Analysis • Intervention Plan / Remedial Plan • Assessment Reports / Class Record Analysis",
       },
       {
         strandCode: "6.2",
         type: "NCOI",
+        movOptions: [
+          "PTA / School Meeting Documentation",
+          "Parent Communication Logs",
+          "Certificates of Participation / Photos",
+        ],
         suggestedMovs:
-          "Parent/guardian conference logs, home visitation records, PTA/stakeholder engagement records, or collaborative follow-up records",
+          "PTA / School Meeting Documentation • Parent Communication Logs • Certificates of Participation / Photos",
       },
       {
         strandCode: "7.3",
         type: "NCOI",
+        movOptions: [
+          "LAC Attendance",
+          "LAC Presentation Materials",
+          "Certificates / Meeting Minutes / Accomplishment Report",
+        ],
         suggestedMovs:
-          "LAC or professional network records/outputs; meeting notes; resources shared with colleagues; or lesson plans/reflections applying shared learning",
+          "LAC Attendance • LAC Presentation Materials • Certificates / Meeting Minutes / Accomplishment Report",
       },
       {
         strandCode: "7.4",
         type: "NCOI",
+        movOptions: [
+          "Individual Development Plan (IDP)",
+          "Professional Development Plan (PDP)",
+          "Reflection Journal / Learning Action Plan",
+        ],
         suggestedMovs:
-          "Updated Individual Development Plan (IDP) supported by reflection notes, professional learning records, or e-SAT results",
+          "Individual Development Plan (IDP) • Professional Development Plan (PDP) • Reflection Journal / Learning Action Plan",
       },
     ],
   },
@@ -1304,6 +1370,7 @@ export interface ResolvedPMESIndicator {
   strandTitle: string;
   statement: string;
   suggestedMovs: string;
+  movOptions: string[];
   cotLevelsLabel: string;
 }
 
@@ -1326,14 +1393,29 @@ export function getPmesIndicatorsForBracket(
     const fullCode = formatIndicatorCode(entry.strandCode, bracket.indicatorSuffix);
     const isDualFunction = Boolean(entry.dualFunctionBrackets?.includes(bracketId));
 
+    const baseOptions = entry.movOptions
+      ? [...entry.movOptions]
+      : [entry.stageMovOverrides?.[bracketId] || entry.suggestedMovs];
+
     let movText = entry.stageMovOverrides?.[bracketId] || entry.suggestedMovs;
     if (entry.type === "COI" && isMasterTeacher && !entry.stageMovOverrides?.[bracketId]) {
-      const colleagueNote =
-        "COT Rating Sheet + Proof of Attendance of Colleague/s" +
-        (isDualFunction
-          ? " + Mentoring/Coaching MOV (PMCF / LAC Records / Shared Materials)"
-          : "");
-      movText = `${colleagueNote} — ${entry.suggestedMovs.replace(/^COT Rating Sheet\s*(\/\s*Inter-Observer Agreement Form\s*)?/i, "").trim()}`;
+      const colleagueExtra = "Proof of Attendance of Colleague/s";
+      if (!baseOptions.some((o) => o.toLowerCase().includes("colleague"))) {
+        baseOptions.push(colleagueExtra);
+      }
+      if (isDualFunction) {
+        const mentorExtra = "Mentoring/Coaching MOV (PMCF / LAC Records / Shared Materials)";
+        if (!baseOptions.some((o) => o.toLowerCase().includes("mentoring"))) {
+          baseOptions.push(mentorExtra);
+        }
+      }
+      const hasCotOption = baseOptions.some((o) => o.toLowerCase().includes("cot rating sheet"));
+      const prefix = hasCotOption
+        ? "Includes Proof of Attendance of Colleague/s"
+        : "COT Rating Sheet + Proof of Attendance of Colleague/s";
+      movText = `${baseOptions.join(" • ")} (${prefix}${
+        isDualFunction ? " + Mentoring/Coaching MOV" : ""
+      })`;
     }
 
     return {
@@ -1349,6 +1431,7 @@ export function getPmesIndicatorsForBracket(
       strandTitle: spec?.strandTitle || "",
       statement: spec ? spec.stages[bracket.careerStageKey] : "",
       suggestedMovs: movText,
+      movOptions: baseOptions,
       cotLevelsLabel:
         entry.type === "COI"
           ? `COT Levels ${bracket.scaleMin}–${bracket.scaleMax}`

@@ -110,6 +110,7 @@ export const PmesCotView: React.FC = () => {
     strandCode: string;
     type: PMESIndicatorType;
     suggestedMovs: string;
+    movOptions: string[];
   } | null>(null);
   const [movTypeInput, setMovTypeInput] = useState<string>("");
   const [movDocNameInput, setMovDocNameInput] = useState<string>("");
@@ -366,8 +367,9 @@ export const PmesCotView: React.FC = () => {
       strandCode: item.strandCode,
       type: item.type,
       suggestedMovs: item.suggestedMovs,
+      movOptions: item.movOptions,
     });
-    setMovTypeInput(item.suggestedMovs);
+    setMovTypeInput(item.movOptions[0] || item.suggestedMovs);
     setMovDocNameInput("");
   };
 
@@ -960,9 +962,17 @@ export const PmesCotView: React.FC = () => {
 
                   <div className="pt-3 border-t border-sand-100 space-y-2.5">
                     <div className="flex items-start justify-between gap-2 text-[11px]">
-                      <div className="text-sand-600">
-                        <strong className="text-cyprus-900">Accepted MOVs:</strong>{" "}
-                        {item.suggestedMovs}
+                      <div className="text-sand-600 space-y-1">
+                        <strong className="text-cyprus-900 block">Suggested MOVs:</strong>
+                        {item.movOptions.length > 1 ? (
+                          <ul className="list-disc pl-4 space-y-0.5 text-sand-700">
+                            {item.movOptions.map((opt) => (
+                              <li key={opt}>{opt}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <span>{item.suggestedMovs}</span>
+                        )}
                       </div>
                       <button
                         type="button"
@@ -1420,6 +1430,30 @@ export const PmesCotView: React.FC = () => {
             )}
 
             <form onSubmit={handleSaveMov} className="space-y-3">
+              {movDraftTarget.movOptions.length > 1 && (
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] font-semibold text-sand-700">
+                    Quick-Pick Suggested MOV
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {movDraftTarget.movOptions.map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => setMovTypeInput(opt)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer text-left ${
+                          movTypeInput === opt
+                            ? "bg-[#0F3D2E] text-white border-[#0F3D2E]"
+                            : "bg-sand-50 text-cyprus-900 border-sand-200 hover:bg-sand-100"
+                        }`}
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label
                   htmlFor="mov-type-input"
