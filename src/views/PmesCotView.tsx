@@ -61,6 +61,14 @@ import {
 
 type PmesTab = "cot" | "pmes" | "ppst";
 
+interface SelectedMovFile {
+  id: string;
+  file: File;
+  previewUrl: string | null;
+}
+
+const CUSTOM_MOV_OPTION = "__CUSTOM_MOV__";
+
 function mapDomainToKraNumber(domainNumber: number): 1 | 2 | 3 | 4 | 5 {
   if (domainNumber === 1) return 1;
   if (domainNumber === 2) return 2;
@@ -112,10 +120,10 @@ export const PmesCotView: React.FC = () => {
     suggestedMovs: string;
     movOptions: string[];
   } | null>(null);
-  const [movTypeInput, setMovTypeInput] = useState<string>("");
+  const [movTypeSelection, setMovTypeSelection] = useState<string>("");
+  const [customMovTypeInput, setCustomMovTypeInput] = useState<string>("");
   const [movDocNameInput, setMovDocNameInput] = useState<string>("");
-  const [movFile, setMovFile] = useState<File | null>(null);
-  const [movFilePreviewUrl, setMovFilePreviewUrl] = useState<string | null>(null);
+  const [movFiles, setMovFiles] = useState<SelectedMovFile[]>([]);
   const [movUploadError, setMovUploadError] = useState<string | null>(null);
   const [isSavingMov, setIsSavingMov] = useState<boolean>(false);
 
@@ -327,71 +335,89 @@ export const PmesCotView: React.FC = () => {
   );
 
   const clearMovFileSelection = useCallback(() => {
-    if (movFilePreviewUrl) {
-      URL.revokeObjectURL(movFilePreviewUrl);
-    }
-    setMovFile(null);
-    setMovFilePreviewUrl(null);
+    setMovFiles((prev) => {
+      prev.forEach((f) => {
+        if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
+      });
+      return [];
+    });
     setMovUploadError(null);
-  }, [movFilePreviewUrl]);
+  }, []);
 
   const handleCloseMovModal = () => {
     clearMovFileSelection();
     setMovDraftTarget(null);
   };
 
-  const handleSelectMovFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0] || null;
+  const handleSelectMovFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(e.target.files || []);
     e.target.value = "";
-    if (!file) return;
-    if (movFilePreviewUrl) {
-      URL.revokeObjectURL(movFilePreviewUrl);
-    }
-    setMovFile(file);
+    if (picked.length === 0) return;
     setMovUploadError(null);
-    if (file.type.startsWith("image/") || /\.(jpg|jpeg|png|webp)$/i.test(file.name)) {
-      setMovFilePreviewUrl(URL.createObjectURL(file));
-    } else {
-      setMovFilePreviewUrl(null);
-    }
-    if (!movDocNameInput.trim()) {
-      setMovDocNameInput(file.name);
-    }
+    setMovFiles((prev) => {
+      const existingKeys = new Set(
+        prev.map((p) => `${p.file.name}|${p.file.size}|${p.file.lastModified}`)
+      );
+      const next = [...prev];
+      for (const file of picked) {
+        const key = `${file.name}|${file.size}|${file.lastModified}`;
+        if (existingKeys.has(key)) continue;
+        existingKeys.add(key);
+        const isImg =
+          file.type.startsWith("image/") || /\.(jpg|jpeg|png|webp)$/i.test(file.name);
+        next.push({
+          id: `${key}-${Math.random().toString(36).slice(2, 8)}`,
+          file,
+          previewUrl: isImg ? URL.createObjectURL(file) : null,
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleRemoveMovFile = (fileId: string) => {
+    setMovFiles((prev) => {
+      const target = prev.find((f) => f.id === fileId);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+      }
+      return prev.filter((f) => f.id !== fileId);
+    });
   };
 
   const handleOpenMovModal = (item: (typeof yearIndicatorsWithDetails)[number]) => {
     clearMovFileSelection();
+    const options = item.movOptions.length > 0 ? item.movOptions : [item.suggestedMovs];
     setMovDraftTarget({
       indicatorCode: item.fullCode,
       domainNumber: item.domainNumber,
       strandCode: item.strandCode,
       type: item.type,
       suggestedMovs: item.suggestedMovs,
-      movOptions: item.movOptions,
+      movOptions: options,
     });
-    setMovTypeInput(item.movOptions[0] || item.suggestedMovs);
+    setMovTypeSelection(options[0] || CUSTOM_MOV_OPTION);
+    setCustomMovTypeInput("");
     setMovDocNameInput("");
   };
 
   const handleSaveMov = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!movDraftTarget || !activeTerm || !profile) return;
+
+    const resolvedMovType =
+      movTypeSelection === CUSTOM_MOV_OPTION
+        ? customMovTypeInput.trim()
+        : movTypeSelection.trim();
+
+    if (!resolvedMovType) {
+      setMovUploadError("Please select or enter a Means of Verification (MOV) Type.");
+      return;
+    }
+
     setIsSavingMov(true);
     setMovUploadError(null);
     try {
-      let uploadedUrl: string | null = null;
-      let uploadedName: string | null = movDocNameInput.trim() || null;
-
-      if (movFile) {
-        const uploadRes = await uploadPMESMovFile(movFile, profile.id);
-        if (!uploadRes.success || !uploadRes.publicUrl) {
-          setMovUploadError(uploadRes.error || "Failed to upload supporting file.");
-          return;
-        }
-        uploadedUrl = uploadRes.publicUrl;
-        uploadedName = movDocNameInput.trim() || uploadRes.fileName || movFile.name;
-      }
-
       const objIndex =
         activeYearSchedule.indicators.findIndex(
           (x) => x.strandCode === movDraftTarget.strandCode
@@ -399,26 +425,93 @@ export const PmesCotView: React.FC = () => {
       const safeObjNum = Math.min(15, Math.max(1, objIndex || 1));
       const tagPrefix = `[${selectedPmesYear} • ${movDraftTarget.indicatorCode} • ${movDraftTarget.type}]`;
       const desc = `${tagPrefix} ${getStrandSpec(movDraftTarget.strandCode)?.strandTitle || ""}`.trim();
+      const linkedDocType = `${selectedPmesYear}|${movDraftTarget.strandCode}|${movDraftTarget.type}`;
+      const kraNum = mapDomainToKraNumber(movDraftTarget.domainNumber);
+      const noteInput = movDocNameInput.trim();
 
-      const res = await createPMESPortfolioItem({
-        term_id: activeTerm.id,
-        teacher_id: profile.id,
-        kra_number: mapDomainToKraNumber(movDraftTarget.domainNumber),
-        objective_number: safeObjNum,
-        objective_description: desc,
-        mov_type: movTypeInput.trim() || movDraftTarget.suggestedMovs,
-        linked_document_type: `${selectedPmesYear}|${movDraftTarget.strandCode}|${movDraftTarget.type}`,
-        document_url: uploadedUrl,
-        document_name: uploadedName,
-        status: "Submitted",
-      });
+      if (movFiles.length === 0) {
+        const res = await createPMESPortfolioItem({
+          term_id: activeTerm.id,
+          teacher_id: profile.id,
+          kra_number: kraNum,
+          objective_number: safeObjNum,
+          objective_description: desc,
+          mov_type: resolvedMovType,
+          linked_document_type: linkedDocType,
+          document_url: null,
+          document_name: noteInput || null,
+          status: "Submitted",
+        });
 
-      if (!res.success || !res.data) {
-        setMovUploadError(res.error || "Failed to save PMES MOV entry.");
+        if (!res.success || !res.data) {
+          setMovUploadError(res.error || "Failed to save PMES MOV entry.");
+          return;
+        }
+
+        setPortfolioItems((prev) => [res.data!, ...prev]);
+        clearMovFileSelection();
+        setMovDraftTarget(null);
         return;
       }
 
-      setPortfolioItems((prev) => [res.data!, ...prev]);
+      const uploadedIds = new Set<string>();
+      const createdItems: PMESPortfolioItem[] = [];
+
+      for (const queued of movFiles) {
+        const uploadRes = await uploadPMESMovFile(queued.file, profile.id);
+        if (!uploadRes.success || !uploadRes.publicUrl) {
+          if (createdItems.length > 0) {
+            setPortfolioItems((prev) => [...createdItems, ...prev]);
+            setMovFiles((prev) => {
+              prev.forEach((f) => {
+                if (uploadedIds.has(f.id) && f.previewUrl) {
+                  URL.revokeObjectURL(f.previewUrl);
+                }
+              });
+              return prev.filter((f) => !uploadedIds.has(f.id));
+            });
+          }
+          setMovUploadError(
+            `${queued.file.name}: ${uploadRes.error || "Failed to upload supporting file."}`
+          );
+          return;
+        }
+
+        const displayName = noteInput
+          ? movFiles.length > 1
+            ? `${noteInput} — ${queued.file.name}`
+            : noteInput
+          : uploadRes.fileName || queued.file.name;
+
+        const res = await createPMESPortfolioItem({
+          term_id: activeTerm.id,
+          teacher_id: profile.id,
+          kra_number: kraNum,
+          objective_number: safeObjNum,
+          objective_description: desc,
+          mov_type: resolvedMovType,
+          linked_document_type: linkedDocType,
+          document_url: uploadRes.publicUrl,
+          document_name: displayName,
+          status: "Submitted",
+        });
+
+        if (!res.success || !res.data) {
+          if (createdItems.length > 0) {
+            setPortfolioItems((prev) => [...createdItems, ...prev]);
+            setMovFiles((prev) => prev.filter((f) => !uploadedIds.has(f.id)));
+          }
+          setMovUploadError(
+            `${queued.file.name}: ${res.error || "Failed to save PMES MOV entry."}`
+          );
+          return;
+        }
+
+        uploadedIds.add(queued.id);
+        createdItems.push(res.data);
+      }
+
+      setPortfolioItems((prev) => [...createdItems.reverse(), ...prev]);
       clearMovFileSelection();
       setMovDraftTarget(null);
     } finally {
@@ -1394,7 +1487,7 @@ export const PmesCotView: React.FC = () => {
           aria-modal="true"
           aria-labelledby="log-mov-title"
         >
-          <div className="bg-white border border-sand-200 rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4">
+          <div className="bg-white border border-sand-200 rounded-2xl w-full max-w-md max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-[#0F3D2E] text-white flex items-center justify-center shrink-0">
@@ -1430,45 +1523,39 @@ export const PmesCotView: React.FC = () => {
             )}
 
             <form onSubmit={handleSaveMov} className="space-y-3">
-              {movDraftTarget.movOptions.length > 1 && (
-                <div className="space-y-1.5">
-                  <span className="block text-[11px] font-semibold text-sand-700">
-                    Quick-Pick Suggested MOV
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {movDraftTarget.movOptions.map((opt) => (
-                      <button
-                        key={opt}
-                        type="button"
-                        onClick={() => setMovTypeInput(opt)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer text-left ${
-                          movTypeInput === opt
-                            ? "bg-[#0F3D2E] text-white border-[#0F3D2E]"
-                            : "bg-sand-50 text-cyprus-900 border-sand-200 hover:bg-sand-100"
-                        }`}
-                      >
-                        {opt}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
               <div>
                 <label
-                  htmlFor="mov-type-input"
+                  htmlFor="mov-type-select"
                   className="block text-xs font-semibold text-cyprus-900 mb-1"
                 >
                   Means of Verification (MOV) Type
                 </label>
-                <input
-                  id="mov-type-input"
-                  type="text"
-                  required
-                  value={movTypeInput}
-                  onChange={(e) => setMovTypeInput(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-sand-300 text-xs text-cyprus-900"
-                />
+                <select
+                  id="mov-type-select"
+                  value={movTypeSelection}
+                  onChange={(e) => setMovTypeSelection(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-sand-300 bg-white text-xs text-cyprus-900"
+                >
+                  {movDraftTarget.movOptions.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                  <option value={CUSTOM_MOV_OPTION}>Other / Write manually...</option>
+                </select>
+
+                {movTypeSelection === CUSTOM_MOV_OPTION && (
+                  <input
+                    id="mov-type-custom-input"
+                    type="text"
+                    required
+                    value={customMovTypeInput}
+                    onChange={(e) => setCustomMovTypeInput(e.target.value)}
+                    placeholder="Type custom MOV (e.g. Action Research Brief, Observation Notes)"
+                    aria-label="Custom Means of Verification Type"
+                    className="mt-2 w-full px-3 py-2 rounded-xl border border-sand-300 text-xs text-cyprus-900"
+                  />
+                )}
               </div>
 
               <div>
@@ -1491,71 +1578,88 @@ export const PmesCotView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Supporting Document / PDF / Picture Upload */}
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="mov-file-upload"
-                  className="block text-xs font-semibold text-cyprus-900"
-                >
-                  Upload Supporting Document, PDF, or Picture
-                </label>
-
-                {!movFile ? (
+              {/* Supporting Document / PDF / Picture Upload (Multiple Files Allowed) */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
                   <label
                     htmlFor="mov-file-upload"
-                    className="flex flex-col items-center justify-center gap-1.5 p-4 rounded-xl border-2 border-dashed border-sand-300 bg-[#FAF8F5] hover:bg-sand-100/70 transition-colors cursor-pointer text-center"
+                    className="block text-xs font-semibold text-cyprus-900"
                   >
-                    <Upload className="w-5 h-5 text-[#0F3D2E]" />
-                    <span className="text-xs font-semibold text-cyprus-900">
-                      Click to choose PDF, Word/Excel/PPT, or Picture
-                    </span>
-                    <span className="text-[10px] text-sand-600">
-                      Saved securely to Supabase Storage (`.pdf` ≤ 25MB, docs ≤ 15MB, sheets ≤ 5MB, images ≤ 10MB)
-                    </span>
-                    <input
-                      id="mov-file-upload"
-                      type="file"
-                      accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.jpg,.jpeg,.png,.webp"
-                      onChange={handleSelectMovFile}
-                      className="sr-only"
-                    />
+                    Upload Supporting Documents, PDFs, or Pictures
                   </label>
-                ) : (
-                  <div className="p-2.5 rounded-xl border border-emerald-300 bg-emerald-50/70 flex items-center justify-between gap-2.5 text-xs">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      {movFilePreviewUrl ? (
-                        <img
-                          src={movFilePreviewUrl}
-                          alt={movFile.name}
-                          className="w-10 h-10 rounded-lg object-cover border border-emerald-200 shrink-0"
-                        />
-                      ) : (
-                        <div className="w-10 h-10 rounded-lg bg-white border border-emerald-200 flex items-center justify-center shrink-0">
-                          <FileText className="w-4 h-4 text-emerald-700" />
+                  {movFiles.length > 0 && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900">
+                      {movFiles.length} {movFiles.length === 1 ? "file" : "files"} selected
+                    </span>
+                  )}
+                </div>
+
+                {movFiles.length > 0 && (
+                  <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
+                    {movFiles.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="p-2 rounded-xl border border-emerald-300 bg-emerald-50/70 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {entry.previewUrl ? (
+                            <img
+                              src={entry.previewUrl}
+                              alt={entry.file.name}
+                              className="w-9 h-9 rounded-lg object-cover border border-emerald-200 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-lg bg-white border border-emerald-200 flex items-center justify-center shrink-0">
+                              <FileText className="w-4 h-4 text-emerald-700" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-semibold text-cyprus-900 truncate">
+                              {entry.file.name}
+                            </div>
+                            <div className="text-[10px] text-emerald-800">
+                              {(entry.file.size / (1024 * 1024) >= 0.1
+                                ? `${(entry.file.size / (1024 * 1024)).toFixed(2)} MB`
+                                : `${Math.max(1, Math.round(entry.file.size / 1024))} KB`)}{" "}
+                              • Ready
+                            </div>
+                          </div>
                         </div>
-                      )}
-                      <div className="min-w-0">
-                        <div className="font-semibold text-cyprus-900 truncate">
-                          {movFile.name}
-                        </div>
-                        <div className="text-[10px] text-emerald-800">
-                          {(movFile.size / (1024 * 1024) >= 0.1
-                            ? `${(movFile.size / (1024 * 1024)).toFixed(2)} MB`
-                            : `${Math.max(1, Math.round(movFile.size / 1024))} KB`)}{" "}
-                          • Ready to upload
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveMovFile(entry.id)}
+                          aria-label={`Remove ${entry.file.name}`}
+                          className="p-1.5 rounded-lg text-sand-600 hover:text-crimson-600 hover:bg-white cursor-pointer shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
                       </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={clearMovFileSelection}
-                      aria-label="Remove selected file"
-                      className="p-1.5 rounded-lg text-sand-600 hover:text-crimson-600 hover:bg-white cursor-pointer shrink-0"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
+                    ))}
                   </div>
                 )}
+
+                <label
+                  htmlFor="mov-file-upload"
+                  className="flex flex-col items-center justify-center gap-1.5 p-3.5 rounded-xl border-2 border-dashed border-sand-300 bg-[#FAF8F5] hover:bg-sand-100/70 transition-colors cursor-pointer text-center"
+                >
+                  <Upload className="w-5 h-5 text-[#0F3D2E]" />
+                  <span className="text-xs font-semibold text-cyprus-900">
+                    {movFiles.length > 0
+                      ? "Add more PDFs, Word/Excel/PPT, or Pictures"
+                      : "Click to choose 1 or more PDFs, Docs, or Pictures"}
+                  </span>
+                  <span className="text-[10px] text-sand-600">
+                    Multiple files supported (.pdf ≤ 25MB, docs ≤ 15MB, sheets ≤ 5MB, images ≤ 10MB)
+                  </span>
+                  <input
+                    id="mov-file-upload"
+                    type="file"
+                    multiple
+                    accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.jpg,.jpeg,.png,.webp"
+                    onChange={handleSelectMovFiles}
+                    className="sr-only"
+                  />
+                </label>
               </div>
 
               <div className="pt-2 flex items-center justify-end gap-2">
@@ -1573,10 +1677,12 @@ export const PmesCotView: React.FC = () => {
                   className="min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-bold bg-[#0F3D2E] hover:bg-[#0A2E22] text-white cursor-pointer disabled:opacity-50"
                 >
                   {isSavingMov
-                    ? movFile
-                      ? "Uploading & Saving..."
+                    ? movFiles.length > 0
+                      ? `Uploading ${movFiles.length} file${movFiles.length > 1 ? "s" : ""}...`
                       : "Saving..."
-                    : "Save MOV"}
+                    : movFiles.length > 1
+                      ? `Upload & Save (${movFiles.length} Files)`
+                      : "Save MOV"}
                 </button>
               </div>
             </form>
