@@ -45,12 +45,14 @@ interface ScheduleSignatoriesProps {
   schoolSettings: SchoolSettings | null;
   level: CoordinatorLevel;
   supervisorLabel?: "Noted by:" | "Reviewed by:";
+  compact?: boolean;
 }
 
 export const ScheduleSignatories: React.FC<ScheduleSignatoriesProps> = ({
   schoolSettings,
   level,
   supervisorLabel = "Reviewed by:",
+  compact = false,
 }) => {
   const jhsName = schoolSettings?.jhs_coordinator_name || "MAURINE D. CUARIO";
   const jhsDesig =
@@ -71,25 +73,34 @@ export const ScheduleSignatories: React.FC<ScheduleSignatoriesProps> = ({
   const sdsDesig =
     schoolSettings?.sds_designation || "Schools Division Superintendent";
 
+  const labelCls = compact ? "text-[8.5px] text-slate-800 mb-2.5" : "text-[10px] text-slate-800 mb-5";
+  const desigCls = compact ? "text-[8.5px] text-slate-700 leading-tight" : "text-[10px] text-slate-700";
+
   return (
-    <div className="mt-4 pt-2 space-y-5 text-[10.5px] text-slate-900">
+    <div
+      className={
+        compact
+          ? "mt-2 pt-1 space-y-2.5 text-[9px] text-slate-900 shrink-0"
+          : "mt-4 pt-2 space-y-5 text-[10.5px] text-slate-900 shrink-0"
+      }
+    >
       {/* Row 1: Prepared by (JHS / SHS Coordinator) & Noted/Reviewed by (School Head) */}
-      <div className="grid grid-cols-2 gap-10">
+      <div className={compact ? "grid grid-cols-2 gap-8" : "grid grid-cols-2 gap-10"}>
         <div>
-          <p className="text-[10px] text-slate-800 mb-5">Prepared by:</p>
+          <p className={labelCls}>Prepared by:</p>
           {level === "BOTH" ? (
             <div className="grid grid-cols-2 gap-4 text-center">
               <div>
                 <div className="font-bold text-slate-900 uppercase">
                   {jhsName}
                 </div>
-                <p className="text-[9.5px] text-slate-700">{jhsDesig}</p>
+                <p className={desigCls}>{jhsDesig}</p>
               </div>
               <div>
                 <div className="font-bold text-slate-900 uppercase">
                   {shsName}
                 </div>
-                <p className="text-[9.5px] text-slate-700">{shsDesig}</p>
+                <p className={desigCls}>{shsDesig}</p>
               </div>
             </div>
           ) : (
@@ -97,7 +108,7 @@ export const ScheduleSignatories: React.FC<ScheduleSignatoriesProps> = ({
               <div className="font-bold text-slate-900 uppercase">
                 {level === "SHS" ? shsName : jhsName}
               </div>
-              <p className="text-[10px] text-slate-700">
+              <p className={desigCls}>
                 {level === "SHS" ? shsDesig : jhsDesig}
               </p>
             </div>
@@ -105,35 +116,35 @@ export const ScheduleSignatories: React.FC<ScheduleSignatoriesProps> = ({
         </div>
 
         <div>
-          <p className="text-[10px] text-slate-800 mb-5">{supervisorLabel}</p>
+          <p className={labelCls}>{supervisorLabel}</p>
           <div className="text-center pr-6">
             <div className="font-bold text-slate-900 uppercase">
               {schoolHeadName}
             </div>
-            <p className="text-[10px] text-slate-700">{schoolHeadDesig}</p>
+            <p className={desigCls}>{schoolHeadDesig}</p>
           </div>
         </div>
       </div>
 
       {/* Row 2: Recommending Approval (PSDS) & Approved (SDS) */}
-      <div className="grid grid-cols-2 gap-10">
+      <div className={compact ? "grid grid-cols-2 gap-8" : "grid grid-cols-2 gap-10"}>
         <div>
-          <p className="text-[10px] text-slate-800 mb-5">Recommending Approval:</p>
+          <p className={labelCls}>Recommending Approval:</p>
           <div className="text-center pr-6">
             <div className="font-bold text-slate-900 uppercase">
               {psdsName}
             </div>
-            <p className="text-[10px] text-slate-700">{psdsDesig}</p>
+            <p className={desigCls}>{psdsDesig}</p>
           </div>
         </div>
 
         <div>
-          <p className="text-[10px] text-slate-800 mb-5">Approved:</p>
+          <p className={labelCls}>Approved:</p>
           <div className="text-center pr-6">
             <div className="font-bold text-slate-900 uppercase">
               {sdsName}
             </div>
-            <p className="text-[10px] text-slate-700">{sdsDesig}</p>
+            <p className={desigCls}>{sdsDesig}</p>
           </div>
         </div>
       </div>

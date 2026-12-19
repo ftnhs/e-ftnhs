@@ -347,6 +347,16 @@ export interface ScheduleConflict {
   conflictingEntry?: ScheduleEntry;
 }
 
+export interface TeacherVacantActivity {
+  id: string;
+  term_id: string;
+  teacher_id: string;
+  time_slot_id: string;
+  day_of_week: DayOfWeek;
+  activity_text: string;
+  updated_at?: string;
+}
+
 export interface TeacherLoadingSummary {
   teacher_id: string;
   full_name: string;
@@ -488,10 +498,17 @@ export interface CoordinatorshipUnit {
   unit_name: string;
   unit_code: string;
   coordinator_id?: string | null;
+  co_coordinator_id?: string | null;
   description?: string | null;
   icon_name?: string | null;
   created_at?: string;
   coordinator?: {
+    id: string;
+    full_name: string;
+    email: string;
+    department?: string | null;
+  };
+  co_coordinator?: {
     id: string;
     full_name: string;
     email: string;

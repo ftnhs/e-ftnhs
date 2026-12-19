@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useLayoutEffect, useRef } from "react";
 import type {
   Profile,
   Section,
@@ -8,12 +8,14 @@ import type {
   TeacherSubjectLoad,
   AcademicTerm,
   SchoolSettings,
+  TeacherVacantActivity,
 } from "../../types";
 import {
   resolveTimeSlotForSection,
   resolveScheduleEntryTime,
   getVisibleSlotsForSection,
   computeLoadPlottedStats,
+  type CoordinatorshipAssignmentRef,
 } from "../../services/timetableService";
 import {
   ScheduleSignatories,
@@ -37,6 +39,8 @@ interface DepEdSF7PrintViewProps {
   timeSlotOverrides?: TimeSlotOverride[];
   scheduleEntries: ScheduleEntry[];
   loads: TeacherSubjectLoad[];
+  coordinatorships?: CoordinatorshipAssignmentRef[];
+  vacantActivities?: TeacherVacantActivity[];
   activeTerm: AcademicTerm | null;
   schoolSettings: SchoolSettings | null;
   currentUserProfile?: Profile | null;
@@ -51,6 +55,22 @@ function formatHours(mins: number): string {
   return Number.isInteger(hrs) ? String(hrs) : hrs.toFixed(1);
 }
 
+function formatTeacherNameWithMiddleInitial(
+  teacher: Pick<Profile, "first_name" | "middle_name" | "last_name" | "full_name">
+): string {
+  const first = teacher.first_name?.trim() || "";
+  const middle = teacher.middle_name?.trim() || "";
+  const last = teacher.last_name?.trim() || "";
+
+  if (first && last) {
+    const cleanedMiddle = middle.replace(/\./g, "").trim();
+    const mi = cleanedMiddle ? `${cleanedMiddle.charAt(0).toUpperCase()}.` : "";
+    return [first, mi, last].filter(Boolean).join(" ");
+  }
+
+  return teacher.full_name?.trim() || "—";
+}
+
 interface SingleTeacherSF7SheetProps {
   teacher: Profile;
   sections: Section[];
@@ -58,12 +78,21 @@ interface SingleTeacherSF7SheetProps {
   timeSlotOverrides: TimeSlotOverride[];
   scheduleEntries: ScheduleEntry[];
   loads: TeacherSubjectLoad[];
+  coordinatorships: CoordinatorshipAssignmentRef[];
+  vacantActivities: TeacherVacantActivity[];
   activeTerm: AcademicTerm | null;
   schoolSettings: SchoolSettings | null;
   coordinatorOverride: "AUTO" | "JHS" | "SHS";
   paperSize: PaperSize;
   isLast: boolean;
 }
+
+const PAPER_HEIGHT_PX: Record<PaperSize, number> = {
+  // Matches printable heights in PAPER_SIZE_CONFIG (@page margin: 0.45in 0.5in 0.2in 0.5in)
+  folio: Math.round(12.3 * 96),
+  a4: Math.round(11.0 * 96),
+  letter: Math.round(10.3 * 96),
+};
 
 const SingleTeacherSF7Sheet: React.FC<SingleTeacherSF7SheetProps> = ({
   teacher,
@@ -72,6 +101,8 @@ const SingleTeacherSF7Sheet: React.FC<SingleTeacherSF7SheetProps> = ({
   timeSlotOverrides,
   scheduleEntries,
   loads,
+  coordinatorships,
+  vacantActivities,
   activeTerm,
   schoolSettings,
   coordinatorOverride,
@@ -79,6 +110,10 @@ const SingleTeacherSF7Sheet: React.FC<SingleTeacherSF7SheetProps> = ({
   isLast,
 }) => {
   const paperConfig = PAPER_SIZE_CONFIG[paperSize];
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const footerRef = useRef<HTMLDivElement | null>(null);
+  // 0 = exact original format (default); only stepped up if this teacher's sheet overflows 1 page
+  const [scaleLevel, setScaleLevel] = useState<0 | 1 | 2 | 3>(0);
 
   const advisorySection = useMemo(
     () => sections.find((s) => s.adviser_id === teacher.id) || null,
@@ -109,20 +144,58 @@ const SingleTeacherSF7Sheet: React.FC<SingleTeacherSF7SheetProps> = ({
     }, 0);
   }, [teacherLoads, scheduleEntries, timeSlots, timeSlotOverrides, sections]);
 
-  const totalAncillaryMinutes = useMemo(
-    () => teacherLoads.reduce((sum, l) => sum + (l.ancillary_minutes_weekly || 0), 0),
-    [teacherLoads]
+  const teacherCoordinatorships = useMemo(
+    () =>
+      coordinatorships.filter(
+        (c) => c.coordinator_id === teacher.id || c.co_coordinator_id === teacher.id
+      ),
+    [coordinatorships, teacher.id]
   );
 
-  const ancillaryDescriptions = useMemo(() => {
-    const items = new Set<string>();
-    for (const l of teacherLoads) {
-      if (l.ancillary_description?.trim()) {
-        items.add(l.ancillary_description.trim());
+  const teachingRelatedAssignments = useMemo(() => {
+    const seen = new Set<string>();
+    const items: string[] = [];
+    const addUnique = (val?: string | null) => {
+      const trimmed = val?.trim();
+      if (!trimmed) return;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      items.push(trimmed);
+    };
+
+    // 1. Include all assigned coordinatorships from coordinatorship_units
+    for (const coord of teacherCoordinatorships) {
+      addUnique(coord.unit_name);
+    }
+
+    // 2. Include class advisership if not already noted
+    if (advisorySection) {
+      const adviserLabel = `Class Adviser ${advisorySection.grade_level}-${advisorySection.section_name}`;
+      const alreadyMentioned = items.some((item) => item.toLowerCase().includes("class adviser"));
+      const loadHasAdviser = teacherLoads.some((l) =>
+        l.ancillary_description?.toLowerCase().includes("class adviser")
+      );
+      if (!alreadyMentioned && !loadHasAdviser) {
+        addUnique(adviserLabel);
       }
     }
-    return Array.from(items);
-  }, [teacherLoads]);
+
+    // 3. Include any additional ancillary descriptions saved on teacher loads
+    for (const l of teacherLoads) {
+      if (l.ancillary_description?.trim()) {
+        addUnique(l.ancillary_description.trim());
+      }
+    }
+
+    return items;
+  }, [teacherCoordinatorships, advisorySection, teacherLoads]);
+
+  // Teaching-Related Assignments hours = 30 hours (1,800 mins) minus actual teaching loads
+  const effectiveTeachingRelatedMinutes = useMemo(() => {
+    if (teachingRelatedAssignments.length === 0) return 0;
+    return Math.max(0, 1800 - totalTeachingMinutes);
+  }, [teachingRelatedAssignments.length, totalTeachingMinutes]);
 
   const autoCoordinatorLevel = useMemo(
     () => resolveCoordinatorLevelForTeacher(teacher, teacherLoads, teacherEntries),
@@ -169,31 +242,197 @@ const SingleTeacherSF7Sheet: React.FC<SingleTeacherSF7SheetProps> = ({
     [resolvedSlots, teacherEntries]
   );
 
+  // Merge consecutive identical blank-period activities per day on the SF7 sheet
+  const vacantActivityMatrix = useMemo(() => {
+    const byKey = new Map<string, string>();
+    for (const act of vacantActivities) {
+      if (act.teacher_id === teacher.id && act.activity_text.trim()) {
+        byKey.set(`${act.day_of_week}::${act.time_slot_id}`, act.activity_text.trim());
+      }
+    }
+
+    const result: Record<string, Record<string, { text: string; rowSpan: number; skip: boolean }>> = {};
+    for (const slot of resolvedSlots) {
+      result[slot.id] = {};
+    }
+
+    for (const day of DAYS) {
+      let i = 0;
+      while (i < resolvedSlots.length) {
+        const slot = resolvedSlots[i]!;
+        const teachCell = mergedMatrix[slot.id]?.[day];
+        if (slot.slot_type !== "Academic" || !teachCell || teachCell.skip || teachCell.entries.length > 0) {
+          i += 1;
+          continue;
+        }
+        const text = byKey.get(`${day}::${slot.id}`);
+        if (!text) {
+          i += 1;
+          continue;
+        }
+        let span = 1;
+        while (i + span < resolvedSlots.length) {
+          const nextSlot = resolvedSlots[i + span]!;
+          const nextTeachCell = mergedMatrix[nextSlot.id]?.[day];
+          if (
+            nextSlot.slot_type !== "Academic" ||
+            !nextTeachCell ||
+            nextTeachCell.skip ||
+            nextTeachCell.entries.length > 0
+          ) {
+            break;
+          }
+          const nextText = byKey.get(`${day}::${nextSlot.id}`);
+          if (nextText !== text) break;
+          span += 1;
+        }
+        result[slot.id]![day] = { text, rowSpan: span, skip: false };
+        for (let k = 1; k < span; k += 1) {
+          const skipSlot = resolvedSlots[i + k]!;
+          result[skipSlot.id]![day] = { text, rowSpan: 1, skip: true };
+        }
+        i += span;
+      }
+    }
+
+    return result;
+  }, [vacantActivities, teacher.id, resolvedSlots, mergedMatrix]);
+
+  const vacantKey = useMemo(
+    () =>
+      vacantActivities
+        .filter((a) => a.teacher_id === teacher.id && a.activity_text.trim())
+        .map((a) => `${a.day_of_week}:${a.time_slot_id}:${a.activity_text}`)
+        .join("|"),
+    [vacantActivities, teacher.id]
+  );
+
+  // Reset to original unadjusted format whenever the sheet's content or paper size changes
+  useLayoutEffect(() => {
+    setScaleLevel(0);
+  }, [teacher.id, paperSize, resolvedSlots.length, teachingRelatedAssignments.length, vacantKey]);
+
+  // Measure actual rendered height and apply the smallest adjustment only if it overflows 1 page
+  useLayoutEffect(() => {
+    const contentEl = contentRef.current;
+    const footerEl = footerRef.current;
+    if (!contentEl || !footerEl || scaleLevel >= 3) return;
+
+    const maxPagePx = PAPER_HEIGHT_PX[paperSize];
+    // Include small print safety buffer so Chrome print pagination never overlaps the footer
+    const neededPx = contentEl.scrollHeight + footerEl.offsetHeight + 28;
+    if (neededPx > maxPagePx) {
+      setScaleLevel((prev) => (prev < 3 ? ((prev + 1) as 0 | 1 | 2 | 3) : prev));
+    }
+  }, [scaleLevel, paperSize, teacher.id, resolvedSlots.length, teachingRelatedAssignments.length, vacantKey]);
+
+  // Scale 0 = exact original format; 1-3 = gentle progressive adjustments only if overflowing
+  const headerCompact = scaleLevel === 3;
+  const sigCompact = scaleLevel === 3;
+  const footerCompact = scaleLevel === 3;
+
+  const cellPadY =
+    scaleLevel === 0
+      ? paperConfig.isCompact
+        ? "py-1"
+        : "py-1.5"
+      : scaleLevel === 1
+        ? "py-[5px]"
+        : scaleLevel === 2
+          ? "py-[3.5px]"
+          : "py-[2px]";
+  const breakPadY =
+    scaleLevel === 0 ? "py-1" : scaleLevel === 1 ? "py-[3.5px]" : scaleLevel === 2 ? "py-[2.5px]" : "py-[1.5px]";
+  const cellPadX = scaleLevel <= 2 ? "px-1.5" : "px-1";
+  const timeColWidth = scaleLevel <= 1 ? "w-[92px]" : scaleLevel === 2 ? "w-[86px]" : "w-[80px]";
+  const gridTextCls =
+    scaleLevel === 0
+      ? "text-[10px]"
+      : scaleLevel === 1
+        ? "text-[9.5px]"
+        : scaleLevel === 2
+          ? "text-[9px]"
+          : "text-[8px]";
+  const subjTextCls =
+    scaleLevel === 0
+      ? "font-semibold text-[10px]"
+      : scaleLevel === 1
+        ? "font-semibold text-[9.5px] leading-tight"
+        : scaleLevel === 2
+          ? "font-semibold text-[9px] leading-[1.15]"
+          : "font-semibold text-[8px] leading-[1.1]";
+  const secTextCls =
+    scaleLevel === 0
+      ? "text-[9.5px] font-medium"
+      : scaleLevel === 1
+        ? "text-[9px] font-medium leading-tight"
+        : scaleLevel === 2
+          ? "text-[8.5px] font-medium leading-[1.15]"
+          : "text-[7.5px] font-medium leading-[1.1]";
+  const customTimeCls =
+    scaleLevel === 0
+      ? "text-[8.5px] font-medium text-slate-600 tabular-nums"
+      : scaleLevel === 1
+        ? "text-[8px] font-medium text-slate-600 tabular-nums leading-none"
+        : "text-[7px] font-medium text-slate-600 tabular-nums leading-none";
+  const vacantTextCls =
+    scaleLevel === 0
+      ? "text-[8.5px] italic text-slate-800 leading-snug px-0.5"
+      : scaleLevel === 1
+        ? "text-[8px] italic text-slate-800 leading-tight px-0.5"
+        : scaleLevel === 2
+          ? "text-[7.5px] italic text-slate-800 leading-[1.12] px-0.5"
+          : "text-[6.5px] italic text-slate-800 leading-[1.08] px-0.5";
+  const summaryTextCls =
+    scaleLevel === 0
+      ? "text-[10px]"
+      : scaleLevel === 1
+        ? "text-[9.5px] leading-tight"
+        : scaleLevel === 2
+          ? "text-[9px] leading-tight"
+          : "text-[8px] leading-tight";
+  const summaryPad =
+    scaleLevel === 0
+      ? "py-1 px-2"
+      : scaleLevel === 1
+        ? "py-[3.5px] px-2"
+        : scaleLevel === 2
+          ? "py-[3px] px-1.5"
+          : "py-[2px] px-1.5";
+  const titleCls =
+    scaleLevel <= 1
+      ? "text-center text-sm font-bold uppercase tracking-wide mt-2 mb-2.5 text-slate-900"
+      : scaleLevel === 2
+        ? "text-center text-[13px] font-bold uppercase tracking-wide mt-1.5 mb-2 text-slate-900"
+        : "text-center text-xs font-bold uppercase tracking-wide mt-1 mb-1 text-slate-900";
+  const infoBlockCls =
+    scaleLevel <= 1
+      ? "text-[10.5px] leading-tight space-y-0.5 mb-2.5 text-slate-900"
+      : scaleLevel === 2
+        ? "text-[10px] leading-tight space-y-0.5 mb-2 text-slate-900"
+        : "text-[9px] leading-tight space-y-0.5 mb-1.5 text-slate-900";
+
   return (
     <div
       className={`bg-white text-slate-900 p-6 sm:p-8 rounded-2xl border border-sand-200 shadow-lg mx-auto flex flex-col justify-between mb-8 print:mb-0 ${paperConfig.previewMaxWidth} ${paperConfig.pageHeightClass} print:border-none print:shadow-none print:rounded-none print:p-0 print:w-full print:max-w-none print:break-inside-avoid ${
         !isLast ? "print:break-after-page" : ""
       }`}
     >
-      <div>
-        <DepEdDocumentHeader schoolSettings={schoolSettings} activeTerm={activeTerm} />
+      <div ref={contentRef} className="min-h-0">
+        <DepEdDocumentHeader
+          schoolSettings={schoolSettings}
+          activeTerm={activeTerm}
+          compact={headerCompact}
+        />
 
-        <h1
-          className={`text-center text-sm font-bold uppercase tracking-wide text-slate-900 ${
-            paperConfig.isCompact ? "mt-2 mb-3" : "mt-3 mb-4"
-          }`}
-        >
-          SECONDARY PROGRAM OF TEACHERS
-        </h1>
+        <h1 className={titleCls}>SECONDARY PROGRAM OF TEACHERS</h1>
 
-        <div
-          className={`text-[11px] leading-snug space-y-0.5 text-slate-900 ${
-            paperConfig.isCompact ? "mt-2 mb-3" : "mt-3 mb-4"
-          }`}
-        >
+        <div className={infoBlockCls}>
           <div className="flex gap-2">
             <span className="w-16 font-semibold shrink-0">Teacher:</span>
-            <span className="font-bold uppercase">{teacher.full_name || "—"}</span>
+            <span className="font-bold uppercase">
+              {formatTeacherNameWithMiddleInitial(teacher)}
+            </span>
           </div>
           <div className="flex gap-2">
             <span className="w-16 font-semibold shrink-0">Degree:</span>
@@ -216,12 +455,12 @@ const SingleTeacherSF7Sheet: React.FC<SingleTeacherSF7SheetProps> = ({
         </div>
 
         <div className="overflow-x-auto print:overflow-visible">
-          <table className="w-full table-fixed border-collapse border border-slate-900 text-[10px] text-slate-900">
+          <table className={`w-full table-fixed border-collapse border border-slate-900 ${gridTextCls} text-slate-900`}>
             <thead>
               <tr className="bg-slate-100 font-bold uppercase text-center">
-                <th className="border border-slate-900 py-1 px-1.5 w-[92px]">TIME</th>
+                <th className={`border border-slate-900 ${breakPadY} ${cellPadX} ${timeColWidth}`}>TIME</th>
                 {DAYS.map((day) => (
-                  <th key={day} className="border border-slate-900 py-1 px-1.5">
+                  <th key={day} className={`border border-slate-900 ${breakPadY} ${cellPadX}`}>
                     {day.toUpperCase()}
                   </th>
                 ))}
@@ -239,10 +478,10 @@ const SingleTeacherSF7Sheet: React.FC<SingleTeacherSF7SheetProps> = ({
 
                   return (
                     <tr key={slot.id} className="bg-slate-50 font-semibold text-center">
-                      <td className="border border-slate-900 py-1 px-1.5 text-center whitespace-nowrap tabular-nums">
+                      <td className={`border border-slate-900 ${breakPadY} ${cellPadX} text-center whitespace-nowrap tabular-nums`}>
                         {formatScheduleTimeRange(slot.start_time, slot.end_time)}
                       </td>
-                      <td colSpan={5} className="border border-slate-900 py-1 px-2 tracking-wide">
+                      <td colSpan={5} className={`border border-slate-900 ${breakPadY} px-2 tracking-wide`}>
                         {breakLabel}
                       </td>
                     </tr>
@@ -252,9 +491,7 @@ const SingleTeacherSF7Sheet: React.FC<SingleTeacherSF7SheetProps> = ({
                 return (
                   <tr key={slot.id}>
                     <td
-                      className={`border border-slate-900 ${
-                        paperConfig.isCompact ? "py-1" : "py-1.5"
-                      } px-1.5 text-center font-medium whitespace-nowrap tabular-nums align-middle`}
+                      className={`border border-slate-900 ${cellPadY} ${cellPadX} text-center font-medium whitespace-nowrap tabular-nums align-middle`}
                     >
                       {formatScheduleTimeRange(slot.start_time, slot.end_time)}
                     </td>
@@ -262,17 +499,18 @@ const SingleTeacherSF7Sheet: React.FC<SingleTeacherSF7SheetProps> = ({
                     {DAYS.map((day) => {
                       const cell = mergedMatrix[slot.id]?.[day];
                       if (!cell || cell.skip) return null;
+                      const vacantCell =
+                        cell.entries.length === 0 ? vacantActivityMatrix[slot.id]?.[day] : undefined;
+                      if (vacantCell?.skip) return null;
 
                       return (
                         <td
                           key={day}
-                          rowSpan={cell.rowSpan}
-                          className={`border border-slate-900 ${
-                            paperConfig.isCompact ? "py-1" : "py-1.5"
-                          } px-1.5 text-center align-middle leading-tight`}
+                          rowSpan={cell.entries.length > 0 ? cell.rowSpan : vacantCell?.rowSpan || 1}
+                          className={`border border-slate-900 ${cellPadY} ${cellPadX} text-center align-middle leading-tight`}
                         >
                           {cell.entries.length > 0 ? (
-                            <div className="space-y-1">
+                            <div className={scaleLevel === 0 ? "space-y-1" : "space-y-0.5"}>
                               {cell.entries.map((entryItem, entryIdx) => {
                                 const entrySlot = resolveTimeSlotForSection(
                                   slot,
@@ -301,25 +539,31 @@ const SingleTeacherSF7Sheet: React.FC<SingleTeacherSF7SheetProps> = ({
                                     key={entryItem.id}
                                     className={
                                       entryIdx > 0
-                                        ? "pt-1 border-t border-slate-300 space-y-0.5"
+                                        ? scaleLevel === 0
+                                          ? "pt-1 border-t border-slate-300 space-y-0.5"
+                                          : "pt-0.5 border-t border-slate-300 space-y-0.5"
                                         : "space-y-0.5"
                                     }
                                   >
-                                    <div className="font-semibold text-[10px]">
+                                    <div className={subjTextCls}>
                                       {entryItem.subject?.subject_name}
                                     </div>
-                                    <div className="text-[9.5px] font-medium">
+                                    <div className={secTextCls}>
                                       {entryItem.section?.grade_level} -{" "}
                                       {entryItem.section?.section_name}
                                     </div>
                                     {entryDiffersFromRow && (
-                                      <div className="text-[8.5px] font-medium text-slate-600 tabular-nums">
+                                      <div className={customTimeCls}>
                                         ({formatScheduleTimeRange(effectiveStart, effectiveEnd)})
                                       </div>
                                     )}
                                   </div>
                                 );
                               })}
+                            </div>
+                          ) : vacantCell ? (
+                            <div className={vacantTextCls}>
+                              {vacantCell.text}
                             </div>
                           ) : null}
                         </td>
@@ -332,16 +576,16 @@ const SingleTeacherSF7Sheet: React.FC<SingleTeacherSF7SheetProps> = ({
           </table>
         </div>
 
-        <table className="w-full border-collapse border border-slate-900 border-t-0 text-[10px] text-slate-900">
+        <table className={`w-full border-collapse border border-slate-900 border-t-0 ${summaryTextCls} text-slate-900`}>
           <tbody>
             <tr>
-              <td className="border border-slate-900 border-t-0 py-1 px-2 font-semibold w-[28%] align-top">
+              <td className={`border border-slate-900 border-t-0 ${summaryPad} font-semibold w-[28%] align-top`}>
                 Teaching-Related Assignments
               </td>
-              <td className="border border-slate-900 border-t-0 py-1 px-2 w-[47%] align-top">
-                {ancillaryDescriptions.length > 0 ? (
+              <td className={`border border-slate-900 border-t-0 ${summaryPad} w-[47%] align-top`}>
+                {teachingRelatedAssignments.length > 0 ? (
                   <div className="space-y-0.5">
-                    {ancillaryDescriptions.map((desc, idx) => (
+                    {teachingRelatedAssignments.map((desc, idx) => (
                       <div key={idx}>{desc}</div>
                     ))}
                   </div>
@@ -349,28 +593,28 @@ const SingleTeacherSF7Sheet: React.FC<SingleTeacherSF7SheetProps> = ({
                   <span className="text-slate-500">None</span>
                 )}
               </td>
-              <td className="border border-slate-900 border-t-0 py-1 px-2 text-center font-semibold w-[25%] align-middle">
-                {formatHours(totalAncillaryMinutes)} hours per week
+              <td className={`border border-slate-900 border-t-0 ${summaryPad} text-center font-semibold w-[25%] align-middle`}>
+                {formatHours(effectiveTeachingRelatedMinutes)} hours per week
               </td>
             </tr>
             <tr>
-              <td className="border border-slate-900 py-1 px-2 font-semibold">
+              <td className={`border border-slate-900 ${summaryPad} font-semibold`}>
                 Number of Actual Teaching Loads
               </td>
-              <td className="border border-slate-900 py-1 px-2 text-center">
+              <td className={`border border-slate-900 ${summaryPad} text-center`}>
                 {formatHours(totalTeachingMinutes / 5)} hours per day x 5
               </td>
-              <td className="border border-slate-900 py-1 px-2 text-center font-semibold">
+              <td className={`border border-slate-900 ${summaryPad} text-center font-semibold`}>
                 {formatHours(totalTeachingMinutes)} hours per week
               </td>
             </tr>
             <tr>
-              <td colSpan={2} className="border border-slate-900 py-1 px-2 font-bold">
+              <td colSpan={2} className={`border border-slate-900 ${summaryPad} font-bold`}>
                 Total Number of Actual teaching and/or equivalent teaching related activities and
                 duties
               </td>
-              <td className="border border-slate-900 py-1 px-2 text-center font-bold">
-                {formatHours(totalTeachingMinutes + totalAncillaryMinutes)} hours per week
+              <td className={`border border-slate-900 ${summaryPad} text-center font-bold`}>
+                {formatHours(totalTeachingMinutes + effectiveTeachingRelatedMinutes)} hours per week
               </td>
             </tr>
           </tbody>
@@ -379,11 +623,12 @@ const SingleTeacherSF7Sheet: React.FC<SingleTeacherSF7SheetProps> = ({
         <ScheduleSignatories
           schoolSettings={schoolSettings}
           level={effectiveCoordinatorLevel}
+          compact={sigCompact}
         />
       </div>
 
-      <div className="mt-auto pt-3">
-        <DepEdDocumentFooter schoolSettings={schoolSettings} />
+      <div ref={footerRef} className={footerCompact ? "mt-auto pt-1.5 shrink-0" : "mt-auto pt-3 shrink-0"}>
+        <DepEdDocumentFooter schoolSettings={schoolSettings} compact={footerCompact} />
       </div>
     </div>
   );
@@ -396,6 +641,8 @@ export const DepEdSF7PrintView: React.FC<DepEdSF7PrintViewProps> = ({
   timeSlotOverrides = [],
   scheduleEntries,
   loads,
+  coordinatorships = [],
+  vacantActivities = [],
   activeTerm,
   schoolSettings,
   currentUserProfile,
@@ -587,6 +834,8 @@ export const DepEdSF7PrintView: React.FC<DepEdSF7PrintViewProps> = ({
               timeSlotOverrides={timeSlotOverrides}
               scheduleEntries={scheduleEntries}
               loads={loads}
+              coordinatorships={coordinatorships}
+              vacantActivities={vacantActivities}
               activeTerm={activeTerm}
               schoolSettings={schoolSettings}
               coordinatorOverride={coordinatorOverride}

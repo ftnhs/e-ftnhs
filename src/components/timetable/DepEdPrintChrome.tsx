@@ -36,21 +36,21 @@ export const PAPER_SIZE_CONFIG: Record<
     label: 'Long / Folio (8.5" × 13")',
     cssSize: "8.5in 13in",
     previewMaxWidth: "max-w-[8.5in]",
-    pageHeightClass: "min-h-[11.8in] print:h-[11.8in] print:min-h-[11.8in]",
+    pageHeightClass: "min-h-[12.3in] print:h-[12.3in] print:min-h-[12.3in]",
     isCompact: false,
   },
   a4: {
     label: 'A4 (8.27" × 11.69")',
     cssSize: "8.27in 11.69in",
     previewMaxWidth: "max-w-[8.27in]",
-    pageHeightClass: "min-h-[10.48in] print:h-[10.48in] print:min-h-[10.48in]",
+    pageHeightClass: "min-h-[11in] print:h-[11in] print:min-h-[11in]",
     isCompact: true,
   },
   letter: {
     label: 'Short / Letter (8.5" × 11")',
     cssSize: "8.5in 11in",
     previewMaxWidth: "max-w-[8.5in]",
-    pageHeightClass: "min-h-[9.8in] print:h-[9.8in] print:min-h-[9.8in]",
+    pageHeightClass: "min-h-[10.3in] print:h-[10.3in] print:min-h-[10.3in]",
     isCompact: true,
   },
 };
@@ -58,7 +58,7 @@ export const PAPER_SIZE_CONFIG: Record<
 export const PrintPageSizeStyle: React.FC<{ paperSize: PaperSize }> = ({ paperSize }) => {
   const { cssSize } = PAPER_SIZE_CONFIG[paperSize];
   return (
-    <style>{`@media print { @page { size: ${cssSize}; margin: 0.5in; } }`}</style>
+    <style>{`@media print { @page { size: ${cssSize}; margin: 0.45in 0.5in 0.2in 0.5in; } }`}</style>
   );
 };
 
@@ -140,40 +140,46 @@ export function buildMergedScheduleMatrix(
 interface DepEdPrintChromeProps {
   schoolSettings: SchoolSettings | null;
   activeTerm: AcademicTerm | null;
+  compact?: boolean;
 }
 
 export const DepEdDocumentHeader: React.FC<DepEdPrintChromeProps> = ({
   schoolSettings,
   activeTerm,
+  compact = false,
 }) => {
   const sy = activeTerm?.school_year
     ? activeTerm.school_year.replace("-", " - ")
     : "2026 - 2027";
 
   return (
-    <div className="space-y-1">
-      <div className="text-center space-y-0.5 leading-tight">
+    <div className={compact ? "space-y-0.5 shrink-0" : "space-y-1 shrink-0"}>
+      <div className={compact ? "text-center leading-tight" : "text-center space-y-0.5 leading-tight"}>
         <img
           src="/images/Official%20Logos/Deped_Seal.png"
           alt="Department of Education Official Seal"
-          className="w-11 h-11 mx-auto object-contain mb-0.5"
+          className={
+            compact
+              ? "w-9 h-9 mx-auto object-contain mb-0.5"
+              : "w-11 h-11 mx-auto object-contain mb-0.5"
+          }
         />
-        <p className="text-[11px] font-serif tracking-wide text-slate-900">
+        <p className={compact ? "text-[9.5px] font-serif tracking-wide text-slate-900" : "text-[11px] font-serif tracking-wide text-slate-900"}>
           Republic of the Philippines
         </p>
-        <p className="text-[15px] font-serif font-bold text-slate-900">
+        <p className={compact ? "text-[13px] font-serif font-bold text-slate-900" : "text-[15px] font-serif font-bold text-slate-900"}>
           Department of Education
         </p>
-        <p className="text-[10px] font-serif uppercase tracking-wider text-slate-900">
+        <p className={compact ? "text-[8.5px] font-serif uppercase tracking-wider text-slate-900" : "text-[10px] font-serif uppercase tracking-wider text-slate-900"}>
           {schoolSettings?.region || "Region VII – CENTRAL VISAYAS"}
         </p>
-        <p className="text-[10px] font-bold uppercase tracking-wide text-slate-900">
+        <p className={compact ? "text-[8.5px] font-bold uppercase tracking-wide text-slate-900" : "text-[10px] font-bold uppercase tracking-wide text-slate-900"}>
           {schoolSettings?.division || "SCHOOLS DIVISION OF BOHOL"}
         </p>
       </div>
 
-      <div className="border-t-2 border-slate-900 pt-1 text-right">
-        <span className="text-[11px] font-serif font-semibold text-slate-900">
+      <div className={compact ? "border-t-2 border-slate-900 pt-0.5 text-right" : "border-t-2 border-slate-900 pt-1 text-right"}>
+        <span className={compact ? "text-[9.5px] font-serif font-semibold text-slate-900" : "text-[11px] font-serif font-semibold text-slate-900"}>
           School Year: {sy}
         </span>
       </div>
@@ -181,27 +187,34 @@ export const DepEdDocumentHeader: React.FC<DepEdPrintChromeProps> = ({
   );
 };
 
-export const DepEdDocumentFooter: React.FC<{ schoolSettings: SchoolSettings | null }> = ({
-  schoolSettings,
-}) => {
+export const DepEdDocumentFooter: React.FC<{
+  schoolSettings: SchoolSettings | null;
+  compact?: boolean;
+}> = ({ schoolSettings, compact = false }) => {
   return (
-    <div className="mt-4 pt-2 border-t-2 border-slate-900 flex items-center justify-start gap-2 text-left">
+    <div
+      className={
+        compact
+          ? "mt-2 pt-1.5 border-t-2 border-slate-900 flex items-center justify-start gap-2 text-left shrink-0"
+          : "mt-4 pt-2 border-t-2 border-slate-900 flex items-center justify-start gap-2 text-left shrink-0"
+      }
+    >
       <img
         src="/images/Official%20Logos/Region7_logo.png"
         alt="DepEd Region VII Central Visayas Logo"
-        className="w-10 h-10 object-contain shrink-0"
+        className={compact ? "w-8 h-8 object-contain shrink-0" : "w-10 h-10 object-contain shrink-0"}
       />
       <img
         src="/images/Official%20Logos/sdoBohol_logo.png"
         alt="Schools Division of Bohol Logo"
-        className="w-10 h-10 object-contain shrink-0"
+        className={compact ? "w-8 h-8 object-contain shrink-0" : "w-10 h-10 object-contain shrink-0"}
       />
       <img
         src="/images/Official%20Logos/Fermin_logo.png"
         alt="Fermin Tayabas National High School Logo"
-        className="w-10 h-10 object-contain shrink-0"
+        className={compact ? "w-8 h-8 object-contain shrink-0" : "w-10 h-10 object-contain shrink-0"}
       />
-      <div className="text-[9.5px] leading-tight text-slate-900 font-serif pl-1 text-left">
+      <div className={compact ? "text-[8.5px] leading-tight text-slate-900 font-serif pl-1 text-left" : "text-[9.5px] leading-tight text-slate-900 font-serif pl-1 text-left"}>
         <div className="font-bold uppercase tracking-wide">
           {schoolSettings?.school_name || "FERMIN TAYABAS NATIONAL HIGH SCHOOL"}
         </div>

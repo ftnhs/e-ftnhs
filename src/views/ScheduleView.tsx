@@ -44,6 +44,8 @@ export const ScheduleView: React.FC = () => {
     loads: [],
     scheduleEntries: [],
     teachers: [],
+    coordinatorships: [],
+    vacantActivities: [],
   });
   const [terms, setTerms] = useState<AcademicTerm[]>([]);
   const [selectedTermId, setSelectedTermId] = useState<string>("");
@@ -469,11 +471,19 @@ export const ScheduleView: React.FC = () => {
               loads={data.loads}
               subjects={data.subjects}
               scheduleEntries={data.scheduleEntries}
+              vacantActivities={data.vacantActivities}
+              currentUserId={profile?.id}
               activeTerm={currentTerm}
               schoolSettings={data.schoolSettings}
               isPrivileged={isPrivileged}
               isGridLocked={isGridLocked}
               isTogglingLock={isTogglingLock}
+              onVacantActivitiesChanged={(nextActivities) => {
+                setData((prev) => ({
+                  ...prev,
+                  vacantActivities: nextActivities,
+                }));
+              }}
               onOpenAssignSlot={handleOpenAssignSlot}
               onEditSlot={handleOpenEditSlot}
               onEntryDeleted={handleEntryDeleted}
@@ -549,6 +559,8 @@ export const ScheduleView: React.FC = () => {
               timeSlotOverrides={data.timeSlotOverrides}
               scheduleEntries={data.scheduleEntries}
               loads={data.loads}
+              coordinatorships={data.coordinatorships}
+              vacantActivities={data.vacantActivities}
               activeTerm={currentTerm}
               schoolSettings={data.schoolSettings}
               currentUserProfile={profile}

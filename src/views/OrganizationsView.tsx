@@ -5,6 +5,7 @@ import {
   fetchCoordinatorshipUnits,
   fetchUnitFiles,
   deleteCoordinatorshipFile,
+  deleteCoordinatorshipUnit,
 } from"../services/coordinatorshipService";
 import type {
   CoordinatorshipUnit,
@@ -15,6 +16,7 @@ import { PageHeader } from"../components/common/PageHeader";
 import { UnitCard } from"../components/coordinatorship/UnitCard";
 import { UploadFileModal } from"../components/coordinatorship/UploadFileModal";
 import { AssignCoordinatorModal } from"../components/coordinatorship/AssignCoordinatorModal";
+import { UnitFormModal } from"../components/coordinatorship/UnitFormModal";
 import {
   Search,
   Filter,
@@ -28,6 +30,8 @@ import {
   ShieldCheck,
   Lock,
   Globe,
+  PlusCircle,
+  Edit,
 } from"lucide-react";
 
 export const OrganizationsView: React.FC = () => {
@@ -44,6 +48,15 @@ export const OrganizationsView: React.FC = () => {
   // Modals
   const [isUploadModalOpen, setIsUploadModalOpen] = useState<boolean>(false);
   const [unitToAssign, setUnitToAssign] = useState<CoordinatorshipUnit | null>(null);
+  const [isUnitFormOpen, setIsUnitFormOpen] = useState<boolean>(false);
+  const [editingUnit, setEditingUnit] = useState<CoordinatorshipUnit | null>(null);
+
+  const canManageSelectedUnit =
+    Boolean(selectedUnit) &&
+    (isPrivileged ||
+      (Boolean(profile?.id) &&
+        (selectedUnit?.coordinator_id === profile?.id ||
+          selectedUnit?.co_coordinator_id === profile?.id)));
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -144,6 +157,34 @@ export const OrganizationsView: React.FC = () => {
     }
   };
 
+  const handleDeleteUnit = async (unit: CoordinatorshipUnit) => {
+    const docNote =
+      (unit.file_count || 0) > 0
+        ? ` This will also remove ${unit.file_count} attached document(s).`
+        : "";
+    if (!window.confirm(`Delete organization "${unit.unit_code}: ${unit.unit_name}"?${docNote}`)) {
+      return;
+    }
+    const res = await deleteCoordinatorshipUnit(unit.id);
+    if (res.success) {
+      setUnits((prev) => prev.filter((u) => u.id !== unit.id));
+      if (selectedUnit?.id === unit.id) {
+        setSelectedUnit(null);
+      }
+    }
+  };
+
+  const handleUnitSaved = (savedUnit: CoordinatorshipUnit, isEdit: boolean) => {
+    setUnits((prev) =>
+      isEdit
+        ? prev.map((u) => (u.id === savedUnit.id ? savedUnit : u))
+        : [...prev, savedUnit].sort((a, b) => a.unit_name.localeCompare(b.unit_name))
+    );
+    if (selectedUnit?.id === savedUnit.id) {
+      setSelectedUnit(savedUnit);
+    }
+  };
+
   const formatFileSize = (bytes: number) => {
     if (bytes === 0) return"0 B";
     const k = 1024;
@@ -178,24 +219,66 @@ export const OrganizationsView: React.FC = () => {
         isRefreshing={isLoading}
         extraActions={
           selectedUnit ? (
-            <button
-              type="button"
-              onClick={() => setSelectedUnit(null)}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#FFFFFF] border border-[#E3DDD1] text-[#1C2420] hover:bg-[#FAF8F5] transition-colors cursor-pointer"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>All Units</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {canManageSelectedUnit && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingUnit(selectedUnit);
+                    setIsUnitFormOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-[#FFFFFF] border border-[#E3DDD1] text-[#0F3D2E] hover:bg-[#E6EFEA] transition-colors cursor-pointer"
+                >
+                  <Edit className="w-3.5 h-3.5" />
+                  <span>Edit Org</span>
+                </button>
+              )}
+              {isPrivileged && (
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteUnit(selectedUnit)}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-[#FBECEF] border border-[#F3B8C2] text-[#9E1B32] hover:bg-[#9E1B32] hover:text-white transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete</span>
+                </button>
+              )}
+              {!canManageSelectedUnit && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#FAF8F5] border border-[#E3DDD1] text-[11px] font-semibold text-[#5C6660]">
+                  <Lock className="w-3 h-3" />
+                  <span>View Only</span>
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedUnit(null)}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#FFFFFF] border border-[#E3DDD1] text-[#1C2420] hover:bg-[#FAF8F5] transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>All Units</span>
+              </button>
+            </div>
           ) : undefined
         }
         primaryAction={
           selectedUnit
-            ? {
-                label:"Upload Document",
-                icon: <UploadCloud className="w-4 h-4" />,
-                onClick: () => setIsUploadModalOpen(true),
-              }
-            : undefined
+            ? canManageSelectedUnit
+              ? {
+                  label: "Upload Document",
+                  icon: <UploadCloud className="w-4 h-4" />,
+                  onClick: () => setIsUploadModalOpen(true),
+                }
+              : undefined
+            : isPrivileged
+              ? {
+                  label: "New Organization",
+                  icon: <PlusCircle className="w-4 h-4" />,
+                  onClick: () => {
+                    setEditingUnit(null);
+                    setIsUnitFormOpen(true);
+                  },
+                }
+              : undefined
         }
       />
 
@@ -215,7 +298,17 @@ export const OrganizationsView: React.FC = () => {
                   unit={unit}
                   onSelect={handleSelectUnit}
                   onAssignCoordinator={(u) => setUnitToAssign(u)}
+                  onEditUnit={(u) => {
+                    setEditingUnit(u);
+                    setIsUnitFormOpen(true);
+                  }}
+                  onDeleteUnit={(u) => void handleDeleteUnit(u)}
                   isPrivileged={isPrivileged}
+                  isAssignedToCurrentUser={
+                    Boolean(profile?.id) &&
+                    (unit.coordinator_id === profile?.id ||
+                      unit.co_coordinator_id === profile?.id)
+                  }
                 />
               ))}
             </div>
@@ -281,25 +374,26 @@ export const OrganizationsView: React.FC = () => {
                   No documents in this vault
                 </h3>
                 <p className="text-xs text-sand-600 mt-1 max-w-md mx-auto">
-                  Upload an action plan, project proposal, or accomplishment report to populate this unit's archive.
+                  {canManageSelectedUnit
+                    ? "Upload an action plan, project proposal, or accomplishment report to populate this unit's archive."
+                    : "No documents have been uploaded to this organization yet."}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setIsUploadModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-crimson-600 hover:bg-crimson-700 text-white shadow-xs transition-colors cursor-pointer"
-              >
-                <UploadCloud className="w-4 h-4" />
-                <span>Upload First Document</span>
-              </button>
+              {canManageSelectedUnit && (
+                <button
+                  type="button"
+                  onClick={() => setIsUploadModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-crimson-600 hover:bg-crimson-700 text-white shadow-xs transition-colors cursor-pointer"
+                >
+                  <UploadCloud className="w-4 h-4" />
+                  <span>Upload First Document</span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {filteredFiles.map((file) => {
-                const canDelete =
-                  isPrivileged ||
-                  file.uploader_id === profile?.id ||
-                  selectedUnit.coordinator_id === profile?.id;
+                const canDelete = canManageSelectedUnit;
 
                 return (
                   <div
@@ -416,6 +510,19 @@ export const OrganizationsView: React.FC = () => {
           onCoordinatorAssigned={handleCoordinatorAssigned}
         />
       )}
+
+      {/* Create / Edit Organization Modal */}
+      <UnitFormModal
+        isOpen={isUnitFormOpen}
+        onClose={() => {
+          setIsUnitFormOpen(false);
+          setEditingUnit(null);
+        }}
+        editingUnit={editingUnit}
+        personnel={teachers}
+        canAssignCoordinator={isPrivileged}
+        onSaved={handleUnitSaved}
+      />
     </div>
   );
 };

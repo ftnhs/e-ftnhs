@@ -1,12 +1,14 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { useAuth } from "../context/AuthContext";
 import { adminService } from "../services/adminService";
-import type { Profile, UserRole, UserStatus } from "../types";
+import { fetchCoordinatorshipUnits } from "../services/coordinatorshipService";
+import type { CoordinatorshipUnit, Profile, UserRole, UserStatus } from "../types";
 import { PageHeader } from "../components/common/PageHeader";
 import { StatCard } from "../components/common/StatCard";
 import { CreateUserModal } from "../components/admin/CreateUserModal";
 import { EditUserModal } from "../components/admin/EditUserModal";
 import { DeleteUserModal } from "../components/admin/DeleteUserModal";
+import { CoordinatorshipsTab } from "../components/admin/CoordinatorshipsTab";
 import { MyProfileEditor } from "../components/profile/MyProfileEditor";
 import { SchoolSettingsDashboard } from "../components/admin/settings/SchoolSettingsDashboard";
 import {
@@ -27,11 +29,12 @@ import {
 
 export const AdminSettingsView: React.FC = () => {
   const { profile: currentAdmin, isAdmin, isSchoolHead } = useAuth();
-  const [activeTab, setActiveTab] = useState<"profile" | "approvals" | "faculty" | "settings">(
-    "profile"
-  );
+  const [activeTab, setActiveTab] = useState<
+    "profile" | "approvals" | "faculty" | "coordinatorships" | "settings"
+  >("profile");
 
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [coordinatorshipUnits, setCoordinatorshipUnits] = useState<CoordinatorshipUnit[]>([]);
   const [isLoadingProfiles, setIsLoadingProfiles] = useState<boolean>(true);
   const [selectedRoles, setSelectedRoles] = useState<Record<string, UserRole>>({});
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -49,14 +52,35 @@ export const AdminSettingsView: React.FC = () => {
   const loadData = async () => {
     setIsLoadingProfiles(true);
     try {
-      const data = await adminService.fetchUsers();
+      const [data, unitsData] = await Promise.all([
+        adminService.fetchUsers(),
+        fetchCoordinatorshipUnits(),
+      ]);
       setProfiles(data || []);
+      setCoordinatorshipUnits(unitsData || []);
     } catch (err) {
       console.error("[Module A] Error loading data:", err);
     } finally {
       setIsLoadingProfiles(false);
     }
   };
+
+  const coordinatorshipsByUserId = useMemo(() => {
+    const map = new Map<string, CoordinatorshipUnit[]>();
+    for (const u of coordinatorshipUnits) {
+      if (u.coordinator_id) {
+        const list = map.get(u.coordinator_id) || [];
+        list.push(u);
+        map.set(u.coordinator_id, list);
+      }
+      if (u.co_coordinator_id && u.co_coordinator_id !== u.coordinator_id) {
+        const list = map.get(u.co_coordinator_id) || [];
+        list.push(u);
+        map.set(u.co_coordinator_id, list);
+      }
+    }
+    return map;
+  }, [coordinatorshipUnits]);
 
   useEffect(() => {
     loadData();
@@ -274,6 +298,19 @@ export const AdminSettingsView: React.FC = () => {
 
               <button
                 type="button"
+                onClick={() => setActiveTab("coordinatorships")}
+                className={`py-3 px-1 border-b-2 text-sm font-medium flex items-center gap-2 whitespace-nowrap transition-colors cursor-pointer ${
+                  activeTab === "coordinatorships"
+                    ? "border-[#0F3D2E] text-[#0F3D2E] font-semibold"
+                    : "border-transparent text-[#5C6660] hover:text-[#1C2420]"
+                }`}
+              >
+                <Briefcase className="w-4 h-4 shrink-0" />
+                <span>Coordinatorships ({coordinatorshipUnits.length})</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setActiveTab("approvals")}
                 className={`py-3 px-1 border-b-2 text-sm font-medium flex items-center gap-2 whitespace-nowrap transition-colors cursor-pointer ${
                   activeTab === "approvals"
@@ -375,7 +412,8 @@ export const AdminSettingsView: React.FC = () => {
                     <th className="py-3 px-4">Name & Email</th>
                     <th className="py-3 px-4">Role</th>
                     <th className="py-3 px-4">Department</th>
-                    <th className="py-3 px-4">Designation</th>
+                    <th className="py-3 px-4">Position</th>
+                    <th className="py-3 px-4">Coordinatorships</th>
                     <th className="py-3 px-4">Status</th>
                     <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
@@ -409,8 +447,30 @@ export const AdminSettingsView: React.FC = () => {
                         {user.department || "—"}
                       </td>
 
-                      <td className="py-3 px-4 text-[#1C2420] font-medium">
+                      <td className="py-3 px-4 text-[#1C2420] font-medium whitespace-nowrap">
                         {user.designation || "—"}
+                      </td>
+
+                      <td className="py-3 px-4">
+                        {(() => {
+                          const assigned = coordinatorshipsByUserId.get(user.id) || [];
+                          if (assigned.length === 0) {
+                            return <span className="text-xs text-[#5C6660]">—</span>;
+                          }
+                          return (
+                            <div className="flex flex-wrap gap-1 max-w-[260px]">
+                              {assigned.map((u) => (
+                                <span
+                                  key={u.id}
+                                  title={u.unit_name}
+                                  className="inline-block px-2 py-0.5 rounded-md bg-[#E6EFEA] text-[#0F3D2E] border border-[#B8CEC5] text-[10px] font-bold"
+                                >
+                                  {u.unit_code}
+                                </span>
+                              ))}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       <td className="py-3 px-4">
@@ -468,6 +528,16 @@ export const AdminSettingsView: React.FC = () => {
             </div>
           )}
         </div>
+      )}
+
+      {/* Tab: Coordinatorships CRUD & Assignment */}
+      {activeTab === "coordinatorships" && (
+        <CoordinatorshipsTab
+          units={coordinatorshipUnits}
+          personnel={profiles}
+          isLoading={isLoadingProfiles}
+          onUnitsChanged={setCoordinatorshipUnits}
+        />
       )}
 
       {/* Tab 2: Pending Approvals */}

@@ -13,20 +13,28 @@ import {
   UserCheck,
   FolderOpen,
   UserPlus,
+  Edit,
+  Trash2,
 } from"lucide-react";
 
 interface UnitCardProps {
   unit: CoordinatorshipUnit;
   onSelect: (unit: CoordinatorshipUnit) => void;
   onAssignCoordinator?: (unit: CoordinatorshipUnit) => void;
+  onEditUnit?: (unit: CoordinatorshipUnit) => void;
+  onDeleteUnit?: (unit: CoordinatorshipUnit) => void;
   isPrivileged: boolean;
+  isAssignedToCurrentUser?: boolean;
 }
 
 export const UnitCard: React.FC<UnitCardProps> = ({
   unit,
   onSelect,
   onAssignCoordinator,
+  onEditUnit,
+  onDeleteUnit,
   isPrivileged,
+  isAssignedToCurrentUser = false,
 }) => {
   const getUnitIcon = (code: string) => {
     switch (code) {
@@ -73,9 +81,16 @@ export const UnitCard: React.FC<UnitCardProps> = ({
           <div className="w-12 h-12 rounded-2xl bg-sand-100 flex items-center justify-center border border-sand-200 shrink-0 group-hover:scale-105 transition-transform">
             {getUnitIcon(unit.unit_code)}
           </div>
-          <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-cyprus-900 text-white shadow-xs">
-            {unit.unit_code}
-          </span>
+          <div className="flex flex-col items-end gap-1">
+            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-cyprus-900 text-white shadow-xs">
+              {unit.unit_code}
+            </span>
+            {isAssignedToCurrentUser && (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#E6EFEA] text-[#0F3D2E] border border-[#B8CEC5]">
+                Assigned
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Title & Description */}
@@ -95,24 +110,58 @@ export const UnitCard: React.FC<UnitCardProps> = ({
           <div className="flex items-center gap-1.5 min-w-0">
             <UserCheck className="w-3.5 h-3.5 text-sand-500 shrink-0" />
             <span className="truncate text-sand-800 font-medium">
-              {unit.coordinator?.full_name ||"Unassigned Coordinator"}
+              {unit.coordinator?.full_name
+                ? unit.co_coordinator?.full_name
+                  ? `${unit.coordinator.full_name} & ${unit.co_coordinator.full_name}`
+                  : unit.coordinator.full_name
+                : unit.co_coordinator?.full_name || "Unassigned"}
             </span>
           </div>
 
-          {isPrivileged && onAssignCoordinator && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onAssignCoordinator(unit);
-              }}
-              title="Assign Coordinator"
-              aria-label="Assign Coordinator"
-              className="p-1 rounded-lg text-sand-500 hover:text-cyprus-900 hover:bg-sand-100 transition-colors cursor-pointer"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-            </button>
-          )}
+          <div className="flex items-center gap-1 shrink-0">
+            {isPrivileged && onAssignCoordinator && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAssignCoordinator(unit);
+                }}
+                title="Assign Coordinator"
+                aria-label="Assign Coordinator"
+                className="p-1 rounded-lg text-sand-500 hover:text-cyprus-900 hover:bg-sand-100 transition-colors cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {(isPrivileged || isAssignedToCurrentUser) && onEditUnit && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEditUnit(unit);
+                }}
+                title="Edit Organization"
+                aria-label="Edit Organization"
+                className="p-1 rounded-lg text-sand-500 hover:text-[#0F3D2E] hover:bg-[#E6EFEA] transition-colors cursor-pointer"
+              >
+                <Edit className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {isPrivileged && onDeleteUnit && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDeleteUnit(unit);
+                }}
+                title="Delete Organization"
+                aria-label="Delete Organization"
+                className="p-1 rounded-lg text-sand-400 hover:text-crimson-600 hover:bg-crimson-50 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center justify-between text-[11px] text-sand-600">

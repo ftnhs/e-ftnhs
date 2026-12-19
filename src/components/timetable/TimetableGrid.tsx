@@ -12,6 +12,7 @@ import type {
   ScheduleConflict,
   TeacherSubjectLoad,
   Subject,
+  TeacherVacantActivity,
 } from "../../types";
 import {
   deleteScheduleEntry,
@@ -21,6 +22,11 @@ import {
   resolveTimeSlotForSection,
   resolveScheduleEntryTime,
   getVisibleSlotsForSection,
+  SUGGESTED_VACANT_ACTIVITIES,
+  buildSuggestedVacantActivitiesForTeacher,
+  upsertTeacherVacantActivities,
+  saveTeacherVacantActivity,
+  deleteTeacherVacantActivity,
 } from "../../services/timetableService";
 import {
   ScheduleSignatories,
@@ -54,11 +60,14 @@ interface TimetableGridProps {
   loads?: TeacherSubjectLoad[];
   subjects?: Subject[];
   scheduleEntries: ScheduleEntry[];
+  vacantActivities?: TeacherVacantActivity[];
+  currentUserId?: string;
   activeTerm?: AcademicTerm | null;
   schoolSettings?: SchoolSettings | null;
   isPrivileged: boolean;
   isGridLocked?: boolean;
   isTogglingLock?: boolean;
+  onVacantActivitiesChanged?: (updated: TeacherVacantActivity[]) => void;
   onOpenAssignSlot: (prefill?: {
     sectionId?: string;
     teacherId?: string;
@@ -86,11 +95,14 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
   loads = [],
   subjects = [],
   scheduleEntries,
+  vacantActivities = [],
+  currentUserId,
   activeTerm,
   schoolSettings = null,
   isPrivileged,
   isGridLocked = false,
   isTogglingLock = false,
+  onVacantActivitiesChanged,
   onOpenAssignSlot,
   onEditSlot,
   onEntryDeleted,
@@ -115,6 +127,142 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
   const [dropCardTargetId, setDropCardTargetId] = useState<string | null>(null);
   const [isMovingOrSwapping, setIsMovingOrSwapping] = useState<boolean>(false);
   const [dragErrorMsg, setDragErrorMsg] = useState<string | null>(null);
+  const [isFillingActivities, setIsFillingActivities] = useState<boolean>(false);
+  const [activityStatusMsg, setActivityStatusMsg] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+  const [editingActivityTarget, setEditingActivityTarget] = useState<{
+    teacherId: string;
+    teacherName: string;
+    day: DayOfWeek;
+    slot: TimeSlot;
+    text: string;
+    hasExisting: boolean;
+  } | null>(null);
+  const [isSavingActivity, setIsSavingActivity] = useState<boolean>(false);
+
+  const canEditSelectedTeacherActivities =
+    viewMode === "teacher" &&
+    Boolean(selectedTeacherId) &&
+    (isPrivileged || (Boolean(currentUserId) && currentUserId === selectedTeacherId));
+
+  const vacantActivityByKey = useMemo(() => {
+    const map = new Map<string, TeacherVacantActivity>();
+    for (const act of vacantActivities) {
+      map.set(`${act.teacher_id}::${act.day_of_week}::${act.time_slot_id}`, act);
+    }
+    return map;
+  }, [vacantActivities]);
+
+  const handleFillBlankActivities = async () => {
+    if (!activeTerm?.id || !selectedTeacherId) return;
+    setIsFillingActivities(true);
+    setActivityStatusMsg(null);
+    try {
+      const rows = buildSuggestedVacantActivitiesForTeacher({
+        termId: activeTerm.id,
+        teacherId: selectedTeacherId,
+        timeSlots,
+        scheduleEntries,
+        existingActivities: vacantActivities,
+        overwriteExisting: false,
+      });
+      if (rows.length === 0) {
+        setActivityStatusMsg({
+          type: "success",
+          text: "All blank periods for this teacher already have activities (or no blank slots remain).",
+        });
+        return;
+      }
+      const res = await upsertTeacherVacantActivities(rows);
+      if (!res.success) {
+        setActivityStatusMsg({
+          type: "error",
+          text: res.error || "Failed to populate blank activities.",
+        });
+        return;
+      }
+      const merged = new Map<string, TeacherVacantActivity>();
+      for (const a of vacantActivities) {
+        merged.set(`${a.term_id}::${a.teacher_id}::${a.day_of_week}::${a.time_slot_id}`, a);
+      }
+      for (const a of res.data) {
+        merged.set(`${a.term_id}::${a.teacher_id}::${a.day_of_week}::${a.time_slot_id}`, a);
+      }
+      onVacantActivitiesChanged?.(Array.from(merged.values()));
+      setActivityStatusMsg({
+        type: "success",
+        text: `Populated ${res.data.length} blank period ${res.data.length === 1 ? "activity" : "activities"}. Click any activity to edit or customize it.`,
+      });
+    } finally {
+      setIsFillingActivities(false);
+    }
+  };
+
+  const handleSaveEditedActivity = async () => {
+    if (!editingActivityTarget || !activeTerm?.id) return;
+    setIsSavingActivity(true);
+    setActivityStatusMsg(null);
+    try {
+      const res = await saveTeacherVacantActivity({
+        term_id: activeTerm.id,
+        teacher_id: editingActivityTarget.teacherId,
+        time_slot_id: editingActivityTarget.slot.id,
+        day_of_week: editingActivityTarget.day,
+        activity_text: editingActivityTarget.text,
+      });
+      if (!res.success || !res.data) {
+        setActivityStatusMsg({
+          type: "error",
+          text: res.error || "Failed to save activity.",
+        });
+        return;
+      }
+      const next = vacantActivities.filter(
+        (a) =>
+          !(
+            a.term_id === activeTerm.id &&
+            a.teacher_id === editingActivityTarget.teacherId &&
+            a.time_slot_id === editingActivityTarget.slot.id &&
+            a.day_of_week === editingActivityTarget.day
+          )
+      );
+      next.push(res.data);
+      onVacantActivitiesChanged?.(next);
+      setEditingActivityTarget(null);
+    } finally {
+      setIsSavingActivity(false);
+    }
+  };
+
+  const handleClearEditedActivity = async () => {
+    if (!editingActivityTarget || !activeTerm?.id) return;
+    setIsSavingActivity(true);
+    try {
+      const ok = await deleteTeacherVacantActivity({
+        term_id: activeTerm.id,
+        teacher_id: editingActivityTarget.teacherId,
+        time_slot_id: editingActivityTarget.slot.id,
+        day_of_week: editingActivityTarget.day,
+      });
+      if (ok) {
+        const next = vacantActivities.filter(
+          (a) =>
+            !(
+              a.term_id === activeTerm.id &&
+              a.teacher_id === editingActivityTarget.teacherId &&
+              a.time_slot_id === editingActivityTarget.slot.id &&
+              a.day_of_week === editingActivityTarget.day
+            )
+        );
+        onVacantActivitiesChanged?.(next);
+        setEditingActivityTarget(null);
+      }
+    } finally {
+      setIsSavingActivity(false);
+    }
+  };
 
   const canDragDrop =
     isPrivileged && !isGridLocked && (viewMode === "section" || viewMode === "teacher");
@@ -522,6 +670,18 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                   </option>
                 ))}
               </select>
+              {canEditSelectedTeacherActivities && (
+                <button
+                  type="button"
+                  disabled={isFillingActivities}
+                  onClick={() => void handleFillBlankActivities()}
+                  className="print:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#0F3D2E] bg-[#E6EFEA] hover:bg-[#0F3D2E] text-[#0F3D2E] hover:text-white text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                  title="Automatically fill blank periods for this teacher with DepEd non-teaching activities (reflected in SF7)"
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isFillingActivities ? "Filling..." : "Fill Blank Activities"}</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -618,6 +778,28 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
               <span>Unlock Grid</span>
             </button>
           )}
+        </div>
+      )}
+
+      {/* Blank Activity Status Notice */}
+      {activityStatusMsg && (
+        <div
+          role="status"
+          className={`print:hidden flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border text-xs font-medium ${
+            activityStatusMsg.type === "success"
+              ? "border-[#B8CEC5] bg-[#E6EFEA] text-[#0F3D2E]"
+              : "border-[#F3B8C2] bg-[#FBECEF] text-[#9E1B32]"
+          }`}
+        >
+          <span>{activityStatusMsg.text}</span>
+          <button
+            type="button"
+            onClick={() => setActivityStatusMsg(null)}
+            className="p-1 rounded hover:bg-black/5 cursor-pointer shrink-0"
+            aria-label="Dismiss notice"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -1204,41 +1386,117 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                                 </button>
                               )}
                             </div>
-                          ) : (
-                            <>
-                              {/* Empty Slot Cell (Click to schedule unless grid is locked) */}
-                              {isGridLocked ? (
-                                <div className="print:hidden w-full h-full min-h-[5rem] rounded-lg border border-dashed border-[#E3DDD1] bg-[#FAF8F5]/60 text-[#9CA3AF] flex flex-col items-center justify-center text-[11px] font-medium p-2">
-                                  <Lock className="w-3.5 h-3.5 mb-0.5 opacity-60" />
-                                  <span>Locked</span>
+                          ) : (() => {
+                            const vacantAct =
+                              viewMode === "teacher"
+                                ? vacantActivityByKey.get(`${selectedTeacherId}::${day}::${slot.id}`)
+                                : undefined;
+
+                            if (vacantAct) {
+                              return (
+                                <div className="p-2 rounded-lg border border-dashed border-[#CBBFA8] bg-[#FAF8F5] h-full min-h-[5rem] flex flex-col justify-between gap-1.5 text-left">
+                                  <div className="text-[11px] italic text-[#404B45] leading-snug break-words">
+                                    {vacantAct.activity_text}
+                                  </div>
+                                  <div className="print:hidden flex items-center justify-between gap-1 pt-1 border-t border-[#E3DDD1]">
+                                    {canEditSelectedTeacherActivities ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditingActivityTarget({
+                                            teacherId: selectedTeacherId,
+                                            teacherName: activeTeacher?.full_name || "Teacher",
+                                            day,
+                                            slot,
+                                            text: vacantAct.activity_text,
+                                            hasExisting: true,
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#0F3D2E] hover:underline cursor-pointer"
+                                      >
+                                        <Edit2 className="w-3 h-3 shrink-0" />
+                                        <span>Edit Activity</span>
+                                      </button>
+                                    ) : (
+                                      <span />
+                                    )}
+                                    {isPrivileged && !isGridLocked && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onOpenAssignSlot({
+                                            teacherId: selectedTeacherId,
+                                            day,
+                                            timeSlotId: slot.id,
+                                          })
+                                        }
+                                        className="text-[10px] font-semibold text-[#5C6660] hover:text-[#0F3D2E] cursor-pointer"
+                                        title="Assign a subject in this period"
+                                      >
+                                        + Subject
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onOpenAssignSlot({
-                                      sectionId: viewMode === "section" ? selectedSectionId : undefined,
-                                      teacherId: viewMode === "teacher" ? selectedTeacherId : undefined,
-                                      day,
-                                      timeSlotId: slot.id,
-                                    })
-                                  }
-                                  className={`print:hidden w-full h-full min-h-[5rem] rounded-lg border border-dashed flex flex-col items-center justify-center text-xs font-medium transition-all cursor-pointer p-2 ${
-                                    isCellDropHighlighted
-                                      ? "border-[#0F3D2E] bg-[#E6EFEA] text-[#0F3D2E]"
-                                      : "border-[#E3DDD1] hover:border-[#0F3D2E]/50 hover:bg-[#FAF8F5] text-[#5C6660] hover:text-[#0F3D2E]"
-                                  }`}
-                                  aria-label={`Schedule Period ${slot.slot_number} on ${day}`}
-                                >
-                                  <PlusCircle className="w-4 h-4 mb-0.5" />
-                                  <span>{isCellDropHighlighted ? "Drop to Move" : "Assign"}</span>
-                                </button>
-                              )}
-                              <div className="hidden print:flex items-center justify-center h-10 text-[11px] text-slate-400">
-                                —
-                              </div>
-                            </>
-                          )}
+                              );
+                            }
+
+                            return (
+                              <>
+                                {/* Empty Slot Cell (Click to schedule unless grid is locked) */}
+                                {isGridLocked ? (
+                                  <div className="print:hidden w-full h-full min-h-[5rem] rounded-lg border border-dashed border-[#E3DDD1] bg-[#FAF8F5]/60 text-[#9CA3AF] flex flex-col items-center justify-center text-[11px] font-medium p-2">
+                                    <Lock className="w-3.5 h-3.5 mb-0.5 opacity-60" />
+                                    <span>Locked</span>
+                                  </div>
+                                ) : (
+                                  <div className="print:hidden w-full h-full min-h-[5rem] flex flex-col gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onOpenAssignSlot({
+                                          sectionId: viewMode === "section" ? selectedSectionId : undefined,
+                                          teacherId: viewMode === "teacher" ? selectedTeacherId : undefined,
+                                          day,
+                                          timeSlotId: slot.id,
+                                        })
+                                      }
+                                      className={`w-full flex-1 rounded-lg border border-dashed flex flex-col items-center justify-center text-xs font-medium transition-all cursor-pointer p-2 ${
+                                        isCellDropHighlighted
+                                          ? "border-[#0F3D2E] bg-[#E6EFEA] text-[#0F3D2E]"
+                                          : "border-[#E3DDD1] hover:border-[#0F3D2E]/50 hover:bg-[#FAF8F5] text-[#5C6660] hover:text-[#0F3D2E]"
+                                      }`}
+                                      aria-label={`Schedule Period ${slot.slot_number} on ${day}`}
+                                    >
+                                      <PlusCircle className="w-4 h-4 mb-0.5" />
+                                      <span>{isCellDropHighlighted ? "Drop to Move" : "Assign"}</span>
+                                    </button>
+                                    {canEditSelectedTeacherActivities && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditingActivityTarget({
+                                            teacherId: selectedTeacherId,
+                                            teacherName: activeTeacher?.full_name || "Teacher",
+                                            day,
+                                            slot,
+                                            text: SUGGESTED_VACANT_ACTIVITIES[0],
+                                            hasExisting: false,
+                                          })
+                                        }
+                                        className="w-full py-0.5 rounded text-[10px] font-semibold text-[#5C6660] hover:text-[#0F3D2E] hover:bg-[#E6EFEA]/60 cursor-pointer"
+                                      >
+                                        + Add Activity
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                                <div className="hidden print:flex items-center justify-center h-10 text-[11px] text-slate-400">
+                                  —
+                                </div>
+                              </>
+                            );
+                          })()}
                         </td>
                       );
                     })}
@@ -1316,6 +1574,136 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                 <Unlock className="w-3.5 h-3.5" />
                 <span>Unlock Grid</span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Blank Period Activity Modal (Suggested Activities + Custom Typing) */}
+      {editingActivityTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto print:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-vacant-activity-title"
+        >
+          <div
+            className="fixed inset-0 bg-[#1C2420]/60 backdrop-blur-xs"
+            onClick={() => !isSavingActivity && setEditingActivityTarget(null)}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 w-full max-w-lg rounded-2xl border border-[#E3DDD1] bg-white p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3 border-b border-[#E3DDD1] pb-3">
+              <div>
+                <h3
+                  id="edit-vacant-activity-title"
+                  className="text-base font-bold text-[#1C2420]"
+                >
+                  {editingActivityTarget.hasExisting
+                    ? "Edit Non-Teaching Period Activity"
+                    : "Add Non-Teaching Period Activity"}
+                </h3>
+                <p className="text-xs text-[#5C6660] mt-0.5">
+                  {editingActivityTarget.teacherName} • {editingActivityTarget.day} •{" "}
+                  {editingActivityTarget.slot.start_time.slice(0, 5)}–
+                  {editingActivityTarget.slot.end_time.slice(0, 5)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isSavingActivity && setEditingActivityTarget(null)}
+                className="p-1.5 rounded-lg text-[#5C6660] hover:bg-[#FAF8F5] cursor-pointer"
+                aria-label="Close dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-[#1C2420]">
+                Suggested Activities (Click to select):
+              </div>
+              <div className="space-y-1.5">
+                {SUGGESTED_VACANT_ACTIVITIES.map((suggested) => {
+                  const isSelected = editingActivityTarget.text.trim() === suggested;
+                  return (
+                    <button
+                      key={suggested}
+                      type="button"
+                      onClick={() =>
+                        setEditingActivityTarget((prev) =>
+                          prev ? { ...prev, text: suggested } : prev
+                        )
+                      }
+                      className={`w-full text-left px-3 py-2 rounded-lg border text-xs italic transition-colors cursor-pointer ${
+                        isSelected
+                          ? "bg-[#E6EFEA] border-[#0F3D2E] text-[#0F3D2E] font-medium"
+                          : "bg-[#FAF8F5] border-[#E3DDD1] text-[#404B45] hover:border-[#0F3D2E]/50"
+                      }`}
+                    >
+                      {suggested}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label
+                htmlFor="vacant-activity-textarea"
+                className="block text-xs font-semibold text-[#1C2420]"
+              >
+                Activity Text (Edit or type custom activity):
+              </label>
+              <textarea
+                id="vacant-activity-textarea"
+                rows={3}
+                value={editingActivityTarget.text}
+                onChange={(e) =>
+                  setEditingActivityTarget((prev) =>
+                    prev ? { ...prev, text: e.target.value } : prev
+                  )
+                }
+                placeholder="Type activity description for this vacant period..."
+                className="w-full py-2 px-3 rounded-xl border border-[#E3DDD1] bg-white text-xs text-[#1C2420] focus-visible:ring-2 focus-visible:ring-[#0F3D2E]"
+              />
+              <p className="text-[11px] text-[#5C6660]">
+                This will automatically reflect on the teacher&apos;s DepEd SF7 print view.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#E3DDD1]">
+              {editingActivityTarget.hasExisting ? (
+                <button
+                  type="button"
+                  disabled={isSavingActivity}
+                  onClick={() => void handleClearEditedActivity()}
+                  className="px-3.5 py-2 text-xs font-semibold rounded-xl border border-[#F3B8C2] text-[#9E1B32] hover:bg-[#FBECEF] cursor-pointer disabled:opacity-50"
+                >
+                  Clear Activity
+                </button>
+              ) : (
+                <span />
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isSavingActivity}
+                  onClick={() => setEditingActivityTarget(null)}
+                  className="px-4 py-2 text-xs font-semibold rounded-xl border border-[#E3DDD1] text-[#5C6660] hover:bg-[#FAF8F5] cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingActivity || !editingActivityTarget.text.trim()}
+                  onClick={() => void handleSaveEditedActivity()}
+                  className="px-4 py-2 text-xs font-semibold rounded-xl bg-[#0F3D2E] hover:bg-[#0A2E22] text-white cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingActivity ? "Saving..." : "Save Activity"}
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -15,7 +15,22 @@ import type {
   DayOfWeek,
   Profile,
   SchoolSettings,
+  TeacherVacantActivity,
 } from "../types";
+
+export const SUGGESTED_VACANT_ACTIVITIES = [
+  "Preparation of lesson plans, instructional materials, evaluation/assessment tools/rubrics",
+  "Preparation and checking of exercises",
+  "Recording of academic performance results and classroom accomplishments",
+  "Collaborative Session",
+] as const;
+
+export interface CoordinatorshipAssignmentRef {
+  unit_code: string;
+  unit_name: string;
+  coordinator_id: string | null;
+  co_coordinator_id?: string | null;
+}
 
 export interface TimetableDataState {
   activeTerm: AcademicTerm | null;
@@ -28,6 +43,8 @@ export interface TimetableDataState {
   loads: TeacherSubjectLoad[];
   scheduleEntries: ScheduleEntry[];
   teachers: Profile[];
+  coordinatorships: CoordinatorshipAssignmentRef[];
+  vacantActivities: TeacherVacantActivity[];
 }
 
 function timeStringToMinutes(timeStr?: string | null): number {
@@ -429,6 +446,8 @@ export async function fetchTimetableData(termId?: string): Promise<TimetableData
       loadsRes,
       entriesRes,
       teachersRes,
+      coordinatorshipsRes,
+      vacantActivitiesRes,
     ] = await Promise.all([
       schoolReferenceService.fetchSchoolSettings(),
       supabase.from("subjects_catalog").select("*").order("grade_level, subject_code"),
@@ -450,6 +469,14 @@ export async function fetchTimetableData(termId?: string): Promise<TimetableData
         .select("*")
         .eq("status", "Approved")
         .order("full_name"),
+      supabase
+        .from("coordinatorship_units")
+        .select("unit_code, unit_name, coordinator_id, co_coordinator_id")
+        .order("unit_name"),
+      supabase
+        .from("teacher_vacant_activities")
+        .select("*")
+        .eq("term_id", effectiveTermId),
     ]);
 
     // Only include profiles explicitly marked as teaching (is_teaching = true).
@@ -521,6 +548,10 @@ export async function fetchTimetableData(termId?: string): Promise<TimetableData
       loads: loadsList,
       scheduleEntries: entriesList,
       teachers: teachingFaculty,
+      coordinatorships: ((coordinatorshipsRes.data as CoordinatorshipAssignmentRef[]) || []),
+      vacantActivities: vacantActivitiesRes.error
+        ? []
+        : ((vacantActivitiesRes.data as TeacherVacantActivity[]) || []),
     };
   } catch (err) {
     console.error("[timetableService] Error loading timetable data:", err);
@@ -535,6 +566,8 @@ export async function fetchTimetableData(termId?: string): Promise<TimetableData
       loads: [],
       scheduleEntries: [],
       teachers: [],
+      coordinatorships: [],
+      vacantActivities: [],
     };
   }
 }
@@ -3339,5 +3372,177 @@ export async function autoPopulateScheduleGrid(
       createdEntries: [],
       error: msg,
     };
+  }
+}
+
+const WEEKDAYS_LIST: DayOfWeek[] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
+
+/**
+ * Generates suggested non-teaching activities for every blank academic slot of a teacher:
+ * - First blank each day: "Preparation of lesson plans, instructional materials, evaluation/assessment tools/rubrics"
+ * - Last blank each day (when 4+ blanks exist that day): "Collaborative Session"
+ * - Other blanks rotate between "Preparation and checking of exercises" and "Recording of academic performance results and classroom accomplishments"
+ */
+export function buildSuggestedVacantActivitiesForTeacher(params: {
+  termId: string;
+  teacherId: string;
+  timeSlots: TimeSlot[];
+  scheduleEntries: ScheduleEntry[];
+  existingActivities: TeacherVacantActivity[];
+  overwriteExisting?: boolean;
+}): Array<{
+  term_id: string;
+  teacher_id: string;
+  time_slot_id: string;
+  day_of_week: DayOfWeek;
+  activity_text: string;
+}> {
+  const {
+    termId,
+    teacherId,
+    timeSlots,
+    scheduleEntries,
+    existingActivities,
+    overwriteExisting = false,
+  } = params;
+
+  const teacherEntries = scheduleEntries.filter((e) => e.teacher_id === teacherId);
+  const occupiedKeys = new Set(
+    teacherEntries.map((e) => `${e.day_of_week}::${e.time_slot_id}`)
+  );
+  const existingKeys = new Set(
+    existingActivities
+      .filter((a) => a.term_id === termId && a.teacher_id === teacherId)
+      .map((a) => `${a.day_of_week}::${a.time_slot_id}`)
+  );
+
+  // Match the exact academic slots shown in By Teacher view (exclude midday slot 11 unless used)
+  const academicSlots = timeSlots
+    .filter(
+      (slot) =>
+        slot.slot_type === "Academic" &&
+        (slot.slot_number !== 11 || teacherEntries.some((e) => e.time_slot_id === slot.id))
+    )
+    .sort((a, b) => a.sort_order - b.sort_order);
+
+  const prepLessons = SUGGESTED_VACANT_ACTIVITIES[0];
+  const prepExercises = SUGGESTED_VACANT_ACTIVITIES[1];
+  const recordingResults = SUGGESTED_VACANT_ACTIVITIES[2];
+  const collabSession = SUGGESTED_VACANT_ACTIVITIES[3];
+  const middlePool = [prepExercises, recordingResults];
+
+  const rows: Array<{
+    term_id: string;
+    teacher_id: string;
+    time_slot_id: string;
+    day_of_week: DayOfWeek;
+    activity_text: string;
+  }> = [];
+
+  WEEKDAYS_LIST.forEach((day, dayIdx) => {
+    const blankSlots = academicSlots.filter(
+      (slot) => !occupiedKeys.has(`${day}::${slot.id}`)
+    );
+    if (blankSlots.length === 0) return;
+
+    const useCollabLast = blankSlots.length >= 4;
+
+    blankSlots.forEach((slot, idx) => {
+      const key = `${day}::${slot.id}`;
+      if (!overwriteExisting && existingKeys.has(key)) {
+        return;
+      }
+
+      let activityText: string;
+      if (idx === 0) {
+        activityText = prepLessons;
+      } else if (useCollabLast && idx === blankSlots.length - 1) {
+        activityText = collabSession;
+      } else {
+        activityText = middlePool[(idx - 1 + (dayIdx % 2)) % middlePool.length] || prepExercises;
+      }
+
+      rows.push({
+        term_id: termId,
+        teacher_id: teacherId,
+        time_slot_id: slot.id,
+        day_of_week: day,
+        activity_text: activityText,
+      });
+    });
+  });
+
+  return rows;
+}
+
+export async function upsertTeacherVacantActivities(
+  rows: Array<{
+    term_id: string;
+    teacher_id: string;
+    time_slot_id: string;
+    day_of_week: DayOfWeek;
+    activity_text: string;
+  }>
+): Promise<{ success: boolean; data: TeacherVacantActivity[]; error?: string }> {
+  if (rows.length === 0) {
+    return { success: true, data: [] };
+  }
+  try {
+    const { data, error } = await supabase
+      .from("teacher_vacant_activities")
+      .upsert(
+        rows.map((r) => ({ ...r, updated_at: new Date().toISOString() })),
+        { onConflict: "term_id,teacher_id,time_slot_id,day_of_week" }
+      )
+      .select("*");
+    if (error) throw error;
+    return { success: true, data: (data as TeacherVacantActivity[]) || [] };
+  } catch (err) {
+    console.error("[timetableService] upsertTeacherVacantActivities error:", err);
+    return {
+      success: false,
+      data: [],
+      error: extractErrorMessage(err, "Failed to save blank schedule activities."),
+    };
+  }
+}
+
+export async function saveTeacherVacantActivity(params: {
+  term_id: string;
+  teacher_id: string;
+  time_slot_id: string;
+  day_of_week: DayOfWeek;
+  activity_text: string;
+}): Promise<{ success: boolean; data?: TeacherVacantActivity; error?: string }> {
+  const cleaned = params.activity_text.trim();
+  if (!cleaned) {
+    return { success: false, error: "Activity description cannot be empty." };
+  }
+  const res = await upsertTeacherVacantActivities([{ ...params, activity_text: cleaned }]);
+  if (!res.success || !res.data[0]) {
+    return { success: false, error: res.error || "Failed to save activity." };
+  }
+  return { success: true, data: res.data[0] };
+}
+
+export async function deleteTeacherVacantActivity(params: {
+  term_id: string;
+  teacher_id: string;
+  time_slot_id: string;
+  day_of_week: DayOfWeek;
+}): Promise<boolean> {
+  try {
+    const { error } = await supabase
+      .from("teacher_vacant_activities")
+      .delete()
+      .eq("term_id", params.term_id)
+      .eq("teacher_id", params.teacher_id)
+      .eq("time_slot_id", params.time_slot_id)
+      .eq("day_of_week", params.day_of_week);
+    if (error) throw error;
+    return true;
+  } catch (err) {
+    console.error("[timetableService] deleteTeacherVacantActivity error:", err);
+    return false;
   }
 }

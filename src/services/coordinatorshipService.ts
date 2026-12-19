@@ -29,6 +29,7 @@ export async function fetchCoordinatorshipUnits(): Promise<CoordinatorshipUnit[]
       .select(`
         *,
         coordinator:profiles!coordinatorship_units_coordinator_id_fkey(id, full_name, email, department),
+        co_coordinator:profiles!coordinatorship_units_co_coordinator_id_fkey(id, full_name, email, department),
         files:coordinatorship_files(id)
       `)
       .order("unit_name", { ascending: true });
@@ -190,5 +191,103 @@ export async function assignCoordinator(
   } catch (err) {
     console.error("assignCoordinator exception:", err);
     return false;
+  }
+}
+
+export interface UpsertCoordinatorshipUnitPayload {
+  unit_code: string;
+  unit_name: string;
+  description?: string | null;
+  icon_name?: string | null;
+  coordinator_id?: string | null;
+  co_coordinator_id?: string | null;
+}
+
+const UNIT_SELECT_WITH_RELATIONS = `
+  *,
+  coordinator:profiles!coordinatorship_units_coordinator_id_fkey(id, full_name, email, department),
+  co_coordinator:profiles!coordinatorship_units_co_coordinator_id_fkey(id, full_name, email, department),
+  files:coordinatorship_files(id)
+`;
+
+export async function createCoordinatorshipUnit(
+  payload: UpsertCoordinatorshipUnitPayload
+): Promise<{ success: boolean; data?: CoordinatorshipUnit; error?: string }> {
+  try {
+    const { data, error } = await supabase
+      .from("coordinatorship_units")
+      .insert({
+        unit_code: payload.unit_code.trim().toUpperCase(),
+        unit_name: payload.unit_name.trim(),
+        description: payload.description?.trim() || null,
+        icon_name: payload.icon_name || "briefcase",
+        coordinator_id: payload.coordinator_id || null,
+        co_coordinator_id: payload.co_coordinator_id || null,
+      })
+      .select(UNIT_SELECT_WITH_RELATIONS)
+      .single();
+
+    if (error || !data) {
+      return { success: false, error: error?.message || "Failed to create coordinatorship." };
+    }
+    return {
+      success: true,
+      data: { ...data, file_count: (data.files || []).length } as CoordinatorshipUnit,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Failed to create coordinatorship.";
+    return { success: false, error: msg };
+  }
+}
+
+export async function updateCoordinatorshipUnit(
+  unitId: string,
+  payload: Partial<UpsertCoordinatorshipUnitPayload>
+): Promise<{ success: boolean; data?: CoordinatorshipUnit; error?: string }> {
+  try {
+    const updateBody: Record<string, unknown> = {};
+    if (payload.unit_code !== undefined) updateBody.unit_code = payload.unit_code.trim().toUpperCase();
+    if (payload.unit_name !== undefined) updateBody.unit_name = payload.unit_name.trim();
+    if (payload.description !== undefined) updateBody.description = payload.description?.trim() || null;
+    if (payload.icon_name !== undefined) updateBody.icon_name = payload.icon_name || "briefcase";
+    if (payload.coordinator_id !== undefined) updateBody.coordinator_id = payload.coordinator_id || null;
+    if (payload.co_coordinator_id !== undefined) updateBody.co_coordinator_id = payload.co_coordinator_id || null;
+
+    const { data, error } = await supabase
+      .from("coordinatorship_units")
+      .update(updateBody)
+      .eq("id", unitId)
+      .select(UNIT_SELECT_WITH_RELATIONS)
+      .single();
+
+    if (error || !data) {
+      return { success: false, error: error?.message || "Failed to update coordinatorship." };
+    }
+    return {
+      success: true,
+      data: { ...data, file_count: (data.files || []).length } as CoordinatorshipUnit,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Failed to update coordinatorship.";
+    return { success: false, error: msg };
+  }
+}
+
+export async function deleteCoordinatorshipUnit(
+  unitId: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { error } = await supabase
+      .from("coordinatorship_units")
+      .delete()
+      .eq("id", unitId);
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+    return { success: true };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Failed to delete coordinatorship.";
+    return { success: false, error: msg };
   }
 }
